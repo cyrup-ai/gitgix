@@ -21,8 +21,6 @@ pub fn get_pull_request_files(
             let mut page: Page<PrFile> = inner
                 .pulls(&owner, &repo)
                 .list_files(pr_number)
-                .per_page(100)
-                .send()
                 .await
                 .map_err(GitHubError::from)?;
 

@@ -20,14 +20,11 @@ pub fn get_pull_request_status(
             .await
             .map_err(GitHubError::from)?;
 
-        let sha = pr
-            .head
-            .and_then(|h| h.sha)
-            .ok_or_else(|| GitHubError::Custom("Missing head SHA".into()))?;
+        let sha = pr.head.sha;
 
-        let status = inner
-            .repos(&owner, &repo)
-            .combined_status_for_ref(&sha)
+        // Use direct GET since combined_status_for_ref doesn't support raw commit SHAs
+        let status: CombinedStatus = inner
+            .get(format!("/repos/{owner}/{repo}/commits/{sha}/status"), None::<&()>)
             .await
             .map_err(GitHubError::from)?;
 

@@ -63,4 +63,19 @@ pub use create_repository::create_repository;
 pub use fork_repository::fork_repository;
 pub use get_file_contents::get_file_contents;
 pub use push_files::push_files;
-pub use search_repositories::search_repositories;
+
+// Re-export search functionality
+pub use search_repositories::{
+    GithubSearch,
+    SearchProvider,
+    SearchQuery,
+    SearchConfig,
+    SearchSession,
+    Output,
+    MetadataInfo,
+    RepositoryResult,
+    QualityMetrics,
+    ActivityMetrics,
+    LocalMetrics,
+    SearchError,
+};

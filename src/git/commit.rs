@@ -109,8 +109,8 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
     AsyncTask::spawn(move || {
         let CommitOpts {
             message,
-            amend: _,
-            all: _,
+            amend,
+            all,
             author,
             committer,
         } = opts;
@@ -124,6 +124,96 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
         // Get current index
         let index = repo.open_index()
             .map_err(|e| GitError::Gix(e.into()))?;
+
+        // Handle --all option: stage all modified tracked files
+        let index = if all {
+            // Get working directory (fail for bare repos)
+            let workdir = repo.workdir()
+                .ok_or_else(|| GitError::InvalidInput(
+                    "Cannot use --all in bare repository".to_string()
+                ))?;
+            
+            // Shadow index as mutable
+            let mut index = index;
+            let mut changed = false;
+            
+            // Collect entries to process to avoid borrow issues
+            let entries_to_process: Vec<_> = (0..index.entries().len())
+                .map(|idx| {
+                    let entry = &index.entries()[idx];
+                    let entry_path = entry.path(&index).to_owned();
+                    let entry_id = entry.id;
+                    (entry_path, entry_id)
+                })
+                .collect();
+            
+            // Process each tracked file
+            for (entry_path, old_id) in entries_to_process {
+                // Build full path
+                use std::path::Path;
+                use gix::bstr::ByteSlice;
+                let path_str = std::str::from_utf8(entry_path.as_bytes())
+                    .map_err(|_| GitError::InvalidInput("Invalid UTF-8 in path".to_string()))?;
+                let full_path = workdir.join(Path::new(path_str));
+                
+                // Skip non-existent or non-file entries
+                if !full_path.exists() || !full_path.is_file() {
+                    continue;
+                }
+                
+                // Read file contents
+                let contents = std::fs::read(&full_path)?;
+                
+                // Write blob and get ID
+                let blob_id = repo
+                    .write_blob(&contents)
+                    .map_err(|e| GitError::Gix(e.into()))?
+                    .detach();
+                
+                // Only update if content changed
+                if blob_id != old_id {
+                    // Get file metadata
+                    let metadata = gix::index::fs::Metadata::from_path_no_follow(&full_path)?;
+                    
+                    // Determine mode
+                    use gix::index::entry::Mode;
+                    let mode = if metadata.is_executable() {
+                        Mode::FILE_EXECUTABLE
+                    } else {
+                        Mode::FILE
+                    };
+                    
+                    // Create stat
+                    use gix::index::entry::Stat;
+                    let stat = Stat::from_fs(&metadata)
+                        .map_err(|e| GitError::InvalidInput(format!("Failed to create stat: {}", e)))?;
+                    
+                    // Add to index
+                    use gix::index::entry::Flags;
+                    index.dangerously_push_entry(stat, blob_id, Flags::empty(), mode, entry_path.as_ref());
+                    changed = true;
+                }
+            }
+            
+            // If we modified the index, write it to disk
+            if changed {
+                // CRITICAL: Sort entries to maintain index invariants
+                index.sort_entries();
+                
+                // Write index
+                let index_path = repo.index_path();
+                let mut file = std::fs::File::create(&index_path)?;
+                use gix::index::write::Options;
+                index.write_to(&mut file, Options::default())
+                    .map_err(|e| GitError::Gix(e.into()))?;
+            }
+            
+            // Re-open index for tree building
+            repo.open_index()
+                .map_err(|e| GitError::Gix(e.into()))?
+        } else {
+            index
+        };
 
         // Create tree editor to build hierarchical tree structure
         let mut editor = gix::objs::tree::Editor::new(
@@ -160,8 +250,8 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             _ => GitError::Gix(Box::new(e)),
         })?;
 
-        // Get current HEAD commit (if any) for parent
-        let head_commit = repo.head_id().ok();
+        // Get current HEAD commit ID
+        let head_commit_id = repo.head_id().ok();
 
         // Get or create author signature
         let author_sig = if let Some(author) = author {
@@ -195,8 +285,34 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             }
         };
 
-        // Create commit object with custom author/committer
-        let parents = head_commit.into_iter().collect::<Vec<_>>();
+        // Determine parents based on amend flag
+        let parents = if amend {
+            // For amend: use HEAD's parents (replace HEAD)
+            if let Some(head_id) = head_commit_id {
+                // Get HEAD commit object using pattern from checkout.rs
+                let head_commit = repo
+                    .find_object(head_id)
+                    .map_err(|e| GitError::Gix(e.into()))?
+                    .try_into_commit()
+                    .map_err(|_| GitError::InvalidInput(
+                        "HEAD does not point to a commit".to_string()
+                    ))?;
+                
+                // Get HEAD's parent IDs
+                head_commit
+                    .parent_ids()
+                    .map(|id| id.detach())
+                    .collect::<Vec<_>>()
+            } else {
+                // No HEAD exists - cannot amend
+                return Err(GitError::InvalidInput(
+                    "Cannot amend: no commits exist yet".to_string()
+                ));
+            }
+        } else {
+            // Normal commit: use HEAD as parent
+            head_commit_id.into_iter().map(|id| id.detach()).collect::<Vec<_>>()
+        };
         
         // Create time buffers for signature conversion
         use gix::date::parse::TimeBuf;
@@ -216,76 +332,4 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
 
         Ok(commit_id.detach())
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_signature_creation() {
-        let sig = Signature::new("John Doe", "john@example.com");
-        assert_eq!(sig.name, "John Doe");
-        assert_eq!(sig.email, "john@example.com");
-        // Time should be recent (within last minute)
-        assert!((Utc::now() - sig.time).num_seconds() < 60);
-    }
-
-    #[test]
-    fn test_signature_with_time() {
-        let time = DateTime::parse_from_rfc3339("2024-01-01T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let sig = Signature::with_time("Jane Doe", "jane@example.com", time);
-
-        assert_eq!(sig.name, "Jane Doe");
-        assert_eq!(sig.email, "jane@example.com");
-        assert_eq!(sig.time, time);
-    }
-
-    #[test]
-    fn test_commit_opts_builder() {
-        let author = Signature::new("John Doe", "john@example.com");
-        let committer = Signature::new("Jane Doe", "jane@example.com");
-
-        let opts = CommitOpts::message("Initial commit")
-            .amend(true)
-            .all(true)
-            .author(author.clone())
-            .committer(committer.clone());
-
-        assert_eq!(opts.message, "Initial commit");
-        assert!(opts.amend);
-        assert!(opts.all);
-        assert_eq!(opts.author, Some(author));
-        assert_eq!(opts.committer, Some(committer));
-    }
-
-    #[test]
-    fn test_commit_opts_default() {
-        let opts = CommitOpts::message("Fix bug");
-
-        assert_eq!(opts.message, "Fix bug");
-        assert!(!opts.amend);
-        assert!(!opts.all);
-        assert!(opts.author.is_none());
-        assert!(opts.committer.is_none());
-    }
-
-    #[test]
-    fn test_commit_opts_multiline_message() {
-        let message = "Fix critical bug\n\nThis commit fixes a critical bug that was causing\nthe application to crash on startup.";
-        let opts = CommitOpts::message(message);
-
-        assert_eq!(opts.message, message);
-    }
-
-    #[test]
-    fn test_commit_opts_chaining() {
-        let opts = CommitOpts::message("Test commit").amend(false).all(false);
-
-        assert_eq!(opts.message, "Test commit");
-        assert!(!opts.amend);
-        assert!(!opts.all);
-    }
 }

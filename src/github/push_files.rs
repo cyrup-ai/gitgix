@@ -2,7 +2,7 @@
 
 use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::repos::Commit;
+use octocrab::models::repos::{Commit, Ref};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ pub fn push_files(
 
     spawn_task(async move {
         // 1. Get latest commit SHA of branch
-        let reference: Reference = inner
+        let reference: Ref = inner
             .get(
                 format!("repos/{owner}/{repo}/git/ref/heads/{branch}"),
                 None::<&()>,
@@ -27,7 +27,11 @@ pub fn push_files(
             .await
             .map_err(GitHubError::from)?;
 
-        let base_tree_sha = reference.object.sha;
+        let base_tree_sha = match reference.object {
+            octocrab::models::repos::Object::Commit { sha, .. } => sha,
+            octocrab::models::repos::Object::Tag { sha, .. } => sha,
+            _ => return Err(GitHubError::Custom("Unexpected object type".into())),
+        };
 
         // 2. Create a blob per file
         let mut tree_entries = Vec::new();
@@ -35,10 +39,10 @@ pub fn push_files(
             let blob: serde_json::Value = inner
                 .post(
                     format!("repos/{owner}/{repo}/git/blobs"),
-                    &serde_json::json!({
+                    Some(&serde_json::json!({
                         "content": content,
                         "encoding": "base64"
-                    }),
+                    })),
                 )
                 .await
                 .map_err(GitHubError::from)?;
@@ -55,10 +59,10 @@ pub fn push_files(
         let tree: serde_json::Value = inner
             .post(
                 format!("repos/{owner}/{repo}/git/trees"),
-                &serde_json::json!({
+                Some(&serde_json::json!({
                     "base_tree": base_tree_sha,
                     "tree": tree_entries
-                }),
+                })),
             )
             .await
             .map_err(GitHubError::from)?;
@@ -67,20 +71,20 @@ pub fn push_files(
         let commit: Commit = inner
             .post(
                 format!("repos/{owner}/{repo}/git/commits"),
-                &serde_json::json!({
+                Some(&serde_json::json!({
                     "message": message,
                     "tree": tree["sha"],
                     "parents": [base_tree_sha]
-                }),
+                })),
             )
             .await
             .map_err(GitHubError::from)?;
 
         // 5. Update ref
         inner
-            .patch::<(), _>(
+            .patch::<(), _, _>(
                 format!("repos/{owner}/{repo}/git/refs/heads/{branch}"),
-                &serde_json::json!({ "sha": commit.sha }),
+                Some(&serde_json::json!({ "sha": commit.sha })),
             )
             .await
             .map_err(GitHubError::from)?;

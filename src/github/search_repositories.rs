@@ -5,7 +5,8 @@
 
 use std::{
     collections::HashMap,
-    fmt,
+    hash::{Hash, Hasher},
+    num::NonZeroUsize,
     path::Path,
     pin::Pin,
     sync::Arc,
@@ -14,11 +15,11 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use futures::{Stream, StreamExt};
+use futures::Stream;
 use lazy_static::lazy_static;
 use lru::LruCache;
 use octocrab::{
-    models::{repos::Commit, Repository, RepositorySearchResult},
+    models::{repos::RepoCommit, Repository},
     Octocrab,
 };
 use regex::Regex;
@@ -316,6 +317,7 @@ pub struct StructureMetrics {
 }
 
 /// Cache entry with expiration tracking
+#[allow(dead_code)]
 struct RepoCacheEntry {
     result: RepositoryResult,
     commit_hash: String,
@@ -329,6 +331,7 @@ impl RepoCacheEntry {
 }
 
 /// Internal helper struct for local analysis scores
+#[allow(dead_code)]
 struct LocalScores {
     overall_local: f32,
     readme_score: f32,
@@ -337,6 +340,7 @@ struct LocalScores {
 }
 
 /// LRU cache with TTL support
+#[allow(dead_code)]
 struct SearchCache {
     lru: LruCache<String, RepoCacheEntry>,
     ttl: Duration,
@@ -345,7 +349,7 @@ struct SearchCache {
 impl SearchCache {
     fn new(capacity: usize, ttl: Duration) -> Self {
         Self {
-            lru: LruCache::new(capacity),
+            lru: LruCache::new(NonZeroUsize::new(capacity).expect("capacity must be non-zero")),
             ttl,
         }
     }
@@ -368,8 +372,9 @@ impl SearchCache {
         self.lru.put(key, entry);
     }
 
+    #[allow(dead_code)]
     fn cache_stats(&self) -> (usize, usize) {
-        (self.lru.len(), self.lru.cap())
+        (self.lru.len(), self.lru.cap().get())
     }
 
     fn cleanup_expired(&mut self) {
@@ -392,6 +397,7 @@ pub struct SearchSession {
 }
 
 impl SearchSession {
+    #[allow(dead_code)]
     fn new(rx: Receiver<SearchResult<Output>>) -> Self {
         Self {
             inner: ReceiverStream::new(rx),
@@ -417,6 +423,7 @@ pub trait SearchProvider: Send + Sync + 'static {
 }
 
 /// Main GitHub search implementation
+#[allow(dead_code)]
 pub struct GithubSearch {
     octocrab: Arc<Octocrab>,
     cache: Arc<Mutex<SearchCache>>,
@@ -427,6 +434,7 @@ pub struct GithubSearch {
 }
 
 /// Rate limiting support
+#[allow(dead_code)]
 struct RateLimiter {
     remaining: u32,
     reset_time: DateTime<Utc>,
@@ -442,12 +450,14 @@ impl RateLimiter {
         }
     }
 
+    #[allow(dead_code)]
     fn update(&mut self, remaining: u32, reset_time: DateTime<Utc>) {
         self.remaining = remaining;
         self.reset_time = reset_time;
         self.last_check = Utc::now();
     }
 
+    #[allow(dead_code)]
     fn can_make_request(&self) -> bool {
         self.remaining > 0 || Utc::now() > self.reset_time
     }
@@ -539,7 +549,7 @@ impl GithubSearch {
         let cache_hits = {
             let c = cache.lock().await;
             results.iter()
-                .filter(|r| c.lru.contains_key(&r.full_name))
+                .filter(|r| c.lru.contains(&r.full_name))
                 .count()
         };
         let cache_hit_rate = if results.is_empty() { 0.0 } else {
@@ -645,24 +655,27 @@ impl GithubSearch {
             })?
             .map_err(|e| SearchError::ApiError(e.to_string()))?;
 
-        // Update rate limiter if headers are available
-        if let Some(remaining_header) = search_resp.headers().get("x-ratelimit-remaining") {
-            if let Ok(remaining_str) = remaining_header.to_str() {
-                if let Ok(remaining) = remaining_str.parse::<u32>() {
+        // Get rate limit info from the rate limit API and update the limiter
+        let rate_limit_remaining = match oc.ratelimit().get().await {
+            Ok(rate_limit) => {
+                let remaining = rate_limit.resources.search.remaining as u32;
+                let reset_timestamp = rate_limit.resources.search.reset;
+                let reset_time = DateTime::from_timestamp(reset_timestamp as i64, 0)
+                    .unwrap_or_else(|| Utc::now() + chrono::Duration::hours(1));
+                
+                // Update the rate limiter with fresh data
+                {
                     let mut limiter = rate_limiter.write().await;
-                    let reset_time = Utc::now() + chrono::Duration::hours(1); // Default fallback
                     limiter.update(remaining, reset_time);
                 }
-            }
-        }
+                
+                remaining
+            },
+            Err(_) => 5000, // Default fallback if rate limit check fails
+        };
 
         let repos = search_resp.items;
-        let total = search_resp.total_count.unwrap_or(0);
-        let rate_limit_remaining = search_resp.headers()
-            .get("x-ratelimit-remaining")
-            .and_then(|h| h.to_str().ok())
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+        let total = search_resp.total_count.unwrap_or(0) as u32;
 
         Ok((repos, total, rate_limit_remaining))
     }
@@ -717,10 +730,10 @@ impl GithubSearch {
         repo: Repository,
         token: String,
         config: SearchConfig,
-        rate_limiter: Arc<RwLock<RateLimiter>>,
+        _rate_limiter: Arc<RwLock<RateLimiter>>,
     ) -> SearchResult<RepositoryResult> {
         let repo_name = repo.full_name.as_deref().unwrap_or("unknown");
-        let url = repo.clone_url.as_deref().unwrap_or("");
+        let url = repo.clone_url.as_ref().map(|u| u.as_str()).unwrap_or("");
         let stars = repo.stargazers_count.unwrap_or(0) as u32;
 
         // Extract owner safely - repository must have owner to fetch commits
@@ -765,7 +778,7 @@ impl GithubSearch {
         let (api_score, _) = Self::compute_api_metrics(&repo, &activity);
 
         // Perform local analysis
-        let local_scores = Self::local_analysis(repo_name, url, &latest_sha, &token, &config).await?;
+        let local_scores = Self::local_analysis(repo_name, url).await?;
 
         // Combine scores
         let overall_score = 0.7 * api_score + 0.3 * local_scores.overall_local;
@@ -773,13 +786,13 @@ impl GithubSearch {
         let result = RepositoryResult {
             name: repo.name.clone(),
             full_name: repo_name.to_string(),
-            url: repo.html_url.as_deref().unwrap_or("").to_string(),
+            url: repo.html_url.as_ref().map(|u| u.as_str()).unwrap_or("").to_string(),
             clone_url: url.to_string(),
             description: repo.description,
             stars,
             forks: repo.forks_count.unwrap_or(0) as u32,
             watchers: repo.watchers_count.unwrap_or(0) as u32,
-            language: repo.language,
+            language: repo.language.as_ref().and_then(|v| v.as_str()).map(|s| s.to_string()),
             topics: repo.topics.unwrap_or_default(),
             license: repo.license.map(|l| l.name),
             created_at: repo.created_at.unwrap_or_else(|| Utc::now()),
@@ -803,88 +816,10 @@ impl GithubSearch {
         Ok(result)
     }
 
-    /// Computes activity metrics from commit history
-    async fn compute_activity(commits: &[Commit]) -> Option<ActivityMetrics> {
-        if commits.is_empty() {
-            return None;
-        }
-
-        let last_commit = &commits[0];
-
-        Some(ActivityMetrics {
-            commits_last_month: commits.len() as u32,
-            commits_last_6_months: commits.len() as u32,
-            commits_last_year: commits.len() as u32,
-            last_commit: last_commit.sha.clone(),
-            last_commit_date: last_commit.commit.author.date,
-            contributors_count: 1, // Simplified
-            active_contributors_last_3_months: 1,
-            pull_requests_merged_last_month: 0,
-            issues_closed_last_month: 0,
-            release_frequency: "unknown".to_string(),
-            latest_release: None,
-        })
-    }
-
-    /// Computes API-based quality metrics from repository metadata
-    async fn compute_api_metrics(
-        repo: &Repository,
-        activity: &Option<ActivityMetrics>,
-    ) -> (f32, ()) {
-        let mut score = 0.0;
-        
-        // Stars contribute to score
-        let stars = repo.stargazers_count.unwrap_or(0);
-        if stars > 1000 {
-            score += 0.3;
-        } else if stars > 100 {
-            score += 0.2;
-        } else if stars > 10 {
-            score += 0.1;
-        }
-        
-        // Forks contribute to score
-        let forks = repo.forks_count.unwrap_or(0);
-        if forks > 100 {
-            score += 0.2;
-        } else if forks > 10 {
-            score += 0.1;
-        }
-        
-        // Recent activity contributes to score
-        if let Some(act) = activity {
-            if act.commits_last_month > 0 {
-                score += 0.2;
-            }
-        }
-        
-        // License presence
-        if repo.license.is_some() {
-            score += 0.1;
-        }
-        
-        // Description presence
-        if repo.description.is_some() {
-            score += 0.1;
-        }
-        
-        // Topics presence
-        if let Some(topics) = &repo.topics {
-            if !topics.is_empty() {
-                score += 0.1;
-            }
-        }
-        
-        (score.min(1.0), ())
-    }
-
     /// Performs local repository analysis by cloning and scanning
     async fn local_analysis(
         repo_name: &str,
         url: &str,
-        _commit_sha: &str,
-        _token: &str,
-        _config: &SearchConfig,
     ) -> SearchResult<LocalScores> {
         // Create temp directory for cloning
         let temp_dir = TempDir::new()
@@ -893,10 +828,10 @@ impl GithubSearch {
         let repo_path = temp_dir.path();
         
         // Clone repository using gix
-        let _repo = match gix::prepare_clone(url, repo_path) {
+        let gix_repo = match gix::prepare_clone(url, repo_path) {
             Ok(mut prep) => {
                 match prep.fetch_then_checkout(gix::progress::Discard, &AtomicBool::new(false)) {
-                    Ok((repo, _)) => repo,
+                    Ok((checkout, _)) => Some(checkout.persist()),
                     Err(e) => {
                         warn!("Clone failed for {}: {}", repo_name, e);
                         return Ok(LocalScores {
@@ -918,11 +853,51 @@ impl GithubSearch {
                 });
             }
         };
-        
-        // Collect metrics with timeout protection
+
+        // Calculate signed commits ratio synchronously to avoid Send issues
+        let signed_commits_ratio = if let Some(repo) = gix_repo.as_ref() {
+            let mut total_commits = 0u32;
+            let mut signed_commits = 0u32;
+
+            if let Ok(head) = repo.head() {
+                if let Some(mut head_ref) = head.try_into_referent() {
+                    if let Ok(peeled) = head_ref.peel_to_id_in_place() {
+                        let walk = peeled
+                            .ancestors()
+                            .sorting(gix::revision::walk::Sorting::ByCommitTime(Default::default()))
+                            .all();
+
+                        if let Ok(iter) = walk {
+                            for commit_result in iter.take(100) {
+                                if let Ok(commit_info) = commit_result {
+                                    if let Ok(commit_obj) = repo.find_object(commit_info.id) {
+                                        if let Ok(commit) = commit_obj.try_into_commit() {
+                                            total_commits += 1;
+                                            if commit.signature().is_ok() {
+                                                signed_commits += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if total_commits > 0 {
+                signed_commits as f32 / total_commits as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+        // Collect metrics with timeout protection (pass ratio instead of repo reference)
         let local_metrics = match tokio::time::timeout(
             Duration::from_secs(10),
-            Self::collect_local_metrics(repo_path)
+            Self::collect_local_metrics(repo_path, signed_commits_ratio)
         ).await {
             Ok(Some(metrics)) => metrics,
             Ok(None) => {
@@ -959,14 +934,17 @@ impl GithubSearch {
     }
 
     /// Orchestrates collection of all local metrics
-    async fn collect_local_metrics(repo_path: &Path) -> Option<LocalMetrics> {
+    async fn collect_local_metrics(
+        repo_path: &Path, 
+        signed_commits_ratio: f32,
+    ) -> Option<LocalMetrics> {
         let readme_quality = Self::collect_readme_metrics(repo_path).await?;
         let code_quality = Self::collect_code_quality_metrics(repo_path).await?;
-        let test_metrics = Self::collect_test_metrics(repo_path).await?;
+        let test_metrics = Self::collect_test_metrics(repo_path, code_quality.code_lines).await?;
         let ci_cd_metrics = Self::collect_ci_cd_metrics(repo_path).await?;
         let documentation_metrics = Self::collect_documentation_metrics(repo_path).await?;
-        let security_metrics = Self::collect_security_metrics(repo_path).await?;
         let dependency_metrics = Self::collect_dependency_metrics(repo_path).await?;
+        let security_metrics = Self::collect_security_metrics(repo_path, signed_commits_ratio).await?;
         let structure_metrics = Self::collect_structure_metrics(repo_path).await?;
         
         Some(LocalMetrics {
@@ -1022,7 +1000,7 @@ impl GithubSearch {
         let contributing_guidelines = content_lower.contains("contribut");
         
         // Calculate quality score
-        let mut quality_score = 0.0;
+        let mut quality_score: f32 = 0.0;
         if length > 1000 { quality_score += 20.0; } else if length > 500 { quality_score += 10.0; }
         if sections_count >= 5 { quality_score += 20.0; } else if sections_count >= 3 { quality_score += 10.0; }
         if code_blocks_count > 0 { quality_score += 15.0; }
@@ -1062,6 +1040,11 @@ impl GithubSearch {
         let mut blank_lines = 0u32;
         let mut files_count = 0u32;
         let mut languages: HashMap<String, u32> = HashMap::new();
+        let mut total_function_lines = 0u32;
+        let mut function_count = 0u32;
+        let mut total_complexity = 0u32;
+        let mut line_hashes: HashMap<u64, u32> = HashMap::new();
+        let mut duplicate_lines = 0u32;
         
         for entry in WalkDir::new(repo_path)
             .into_iter()
@@ -1098,15 +1081,100 @@ impl GithubSearch {
             *languages.entry(lang.to_string()).or_insert(0) += 1;
             
             if let Ok(content) = std::fs::read_to_string(path) {
+                let is_comment = |line: &str, extension: &str| -> bool {
+                    match extension {
+                        "rs" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "java" | "js" | "jsx" |
+                        "ts" | "tsx" | "go" | "swift" | "kt" | "kts" | "cs" | "php" => {
+                            line.starts_with("//") || line.starts_with("/*") || line.starts_with("*")
+                        }
+                        "py" | "sh" | "bash" | "rb" => {
+                            line.starts_with("#")
+                        }
+                        _ => false
+                    }
+                };
+
+                let is_function_start = |line: &str, extension: &str| -> bool {
+                    match extension {
+                        "rs" => line.contains("fn ") && line.contains("{"),
+                        "py" => line.starts_with("def ") && line.contains(":"),
+                        "js" | "jsx" | "ts" | "tsx" => {
+                            (line.contains("function ") || line.contains("=>")) &&
+                            (line.contains("{") || line.contains("("))
+                        }
+                        "go" => line.starts_with("func ") && line.contains("{"),
+                        "java" | "cs" | "kt" | "kts" => {
+                            (line.contains("public ") || line.contains("private ") ||
+                             line.contains("protected ")) && line.contains("(") && line.contains("{")
+                        }
+                        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" => {
+                            line.contains("(") && line.contains(")") && line.contains("{") &&
+                            !line.starts_with("if") && !line.starts_with("while") && !line.starts_with("for")
+                        }
+                        "rb" => line.starts_with("def "),
+                        "php" => line.contains("function ") && line.contains("{"),
+                        "swift" => line.contains("func ") && line.contains("{"),
+                        _ => false
+                    }
+                };
+
+                let mut in_function = false;
+                let mut brace_depth = 0;
+                let mut current_function_lines = 0u32;
+
                 for line in content.lines() {
                     total_lines += 1;
                     let trimmed = line.trim();
+
                     if trimmed.is_empty() {
                         blank_lines += 1;
-                    } else if trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*") {
+                    } else if is_comment(trimmed, ext) {
                         comment_lines += 1;
                     } else {
                         code_lines += 1;
+
+                        // Count decision points for cyclomatic complexity
+                        total_complexity += trimmed.matches("if ").count() as u32;
+                        total_complexity += trimmed.matches("else if").count() as u32;
+                        total_complexity += trimmed.matches("for ").count() as u32;
+                        total_complexity += trimmed.matches("while ").count() as u32;
+                        total_complexity += trimmed.matches("case ").count() as u32;
+                        total_complexity += trimmed.matches("catch ").count() as u32;
+                        total_complexity += trimmed.matches("&&").count() as u32;
+                        total_complexity += trimmed.matches("||").count() as u32;
+                        total_complexity += trimmed.matches('?').count() as u32;
+
+                        // Track duplicate lines (ignore very short lines)
+                        if trimmed.len() > 10 {
+                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                            trimmed.hash(&mut hasher);
+                            let hash = hasher.finish();
+
+                            let count = line_hashes.entry(hash).or_insert(0);
+                            *count += 1;
+                            if *count > 1 {
+                                duplicate_lines += 1;
+                            }
+                        }
+                    }
+
+                    // Track function boundaries
+                    if !in_function && is_function_start(trimmed, ext) {
+                        in_function = true;
+                        current_function_lines = 1;
+                        brace_depth = trimmed.matches('{').count() as i32 - trimmed.matches('}').count() as i32;
+                    } else if in_function {
+                        current_function_lines += 1;
+                        brace_depth += trimmed.matches('{').count() as i32;
+                        brace_depth -= trimmed.matches('}').count() as i32;
+
+                        if brace_depth <= 0 || (ext == "py" && !trimmed.is_empty() && !trimmed.starts_with(' ') && !trimmed.starts_with('\t')) {
+                            function_count += 1;
+                            total_function_lines += current_function_lines;
+                            in_function = false;
+                            brace_depth = 0;
+                            current_function_lines = 0;
+                        }
                     }
                 }
             }
@@ -1117,23 +1185,41 @@ impl GithubSearch {
         } else {
             0.0
         };
-        
+
+        let average_function_length = if function_count > 0 {
+            total_function_lines as f32 / function_count as f32
+        } else {
+            0.0
+        };
+
+        let cyclomatic_complexity = if function_count > 0 {
+            total_complexity as f32 / function_count as f32
+        } else {
+            0.0
+        };
+
+        let duplicate_code_ratio = if code_lines > 0 {
+            duplicate_lines as f32 / code_lines as f32
+        } else {
+            0.0
+        };
+
         Some(CodeQualityMetrics {
             total_lines,
             code_lines,
             comment_lines,
             blank_lines,
             comment_ratio,
-            average_function_length: 0.0, // Simplified
-            cyclomatic_complexity: 0.0,   // Simplified
-            duplicate_code_ratio: 0.0,     // Simplified
+            average_function_length,
+            cyclomatic_complexity,
+            duplicate_code_ratio,
             files_count,
             languages,
         })
     }
 
     /// Collects test metrics
-    async fn collect_test_metrics(repo_path: &Path) -> Option<TestMetrics> {
+    async fn collect_test_metrics(repo_path: &Path, code_lines: u32) -> Option<TestMetrics> {
         let mut test_files_count = 0u32;
         let mut test_lines = 0u32;
         let mut test_frameworks = Vec::new();
@@ -1141,6 +1227,7 @@ impl GithubSearch {
         let mut has_integration_tests = false;
         let mut has_e2e_tests = false;
         let mut has_benchmark_tests = false;
+        let mut assertion_count = 0u32;
         
         // Check for test directories
         let test_dirs = ["test", "tests", "__tests__", "spec", "e2e"];
@@ -1184,7 +1271,14 @@ impl GithubSearch {
                 
                 if let Ok(content) = std::fs::read_to_string(path) {
                     test_lines += content.lines().count() as u32;
-                    
+
+                    // Count assertions
+                    assertion_count += content.matches("assert").count() as u32;
+                    assertion_count += content.matches("expect").count() as u32;
+                    assertion_count += content.matches("should").count() as u32;
+                    assertion_count += content.matches("assertEqual").count() as u32;
+                    assertion_count += content.matches("assertTrue").count() as u32;
+
                     // Detect frameworks
                     if content.contains("pytest") || content.contains("unittest") {
                         if !test_frameworks.contains(&"pytest".to_string()) {
@@ -1225,14 +1319,43 @@ impl GithubSearch {
         }
         
         let has_tests = test_files_count > 0 || has_test_dir;
-        let test_to_code_ratio = if test_lines > 0 {
-            0.3 // Simplified estimation
+        let test_to_code_ratio = if code_lines > 0 {
+            test_lines as f32 / code_lines as f32
         } else {
             0.0
         };
         
         let test_coverage_estimate = if has_tests {
-            if test_files_count > 10 { 0.7 } else if test_files_count > 5 { 0.5 } else { 0.3 }
+            // Base estimate from file count
+            let mut estimate: f32 = if test_files_count > 10 {
+                0.7
+            } else if test_files_count > 5 {
+                0.5
+            } else {
+                0.3
+            };
+
+            // Adjust based on test-to-code ratio
+            if test_to_code_ratio > 0.5 {
+                estimate += 0.1;
+            } else if test_to_code_ratio < 0.1 {
+                estimate -= 0.1;
+            }
+
+            // Adjust based on assertion density
+            let assertions_per_100_lines = if test_lines > 0 {
+                (assertion_count as f32 / test_lines as f32) * 100.0
+            } else {
+                0.0
+            };
+
+            if assertions_per_100_lines > 5.0 {
+                estimate += 0.1;
+            } else if assertions_per_100_lines < 1.0 {
+                estimate -= 0.1;
+            }
+
+            estimate.clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -1381,30 +1504,42 @@ impl GithubSearch {
     }
 
     /// Collects security metrics
-    async fn collect_security_metrics(repo_path: &Path) -> Option<SecurityMetrics> {
+    async fn collect_security_metrics(
+        repo_path: &Path, 
+        signed_commits_ratio: f32,
+        vulnerable_dependencies_count: u32,
+    ) -> Option<SecurityMetrics> {
         let security_policy = repo_path.join("SECURITY.md").exists();
         let vulnerability_disclosure = security_policy || repo_path.join(".github/SECURITY.md").exists();
-        
+
         let dependency_scanning = repo_path.join(".github/dependabot.yml").exists() ||
                                   repo_path.join(".github/renovate.json").exists();
-        
-        let secrets_scanning = false; // Cannot detect from local scan
-        
+
+        // Scan for common secret patterns in code files
+        let secrets_scanning = Self::detect_secrets(repo_path);
+
+        // Detect CVE references in documentation and security files
+        let cve_references = Self::count_cve_references(repo_path);
+
         Some(SecurityMetrics {
             security_policy,
             vulnerability_disclosure,
             dependency_scanning,
             secrets_scanning,
-            signed_commits_ratio: 0.0, // Would need git history analysis
-            security_advisories: 0,     // Would need GitHub API
-            cve_references: 0,          // Would need deeper analysis
+            signed_commits_ratio,
+            security_advisories: vulnerable_dependencies_count,
+            cve_references,
             license_compatibility: repo_path.join("LICENSE").exists() || repo_path.join("LICENSE.md").exists(),
         })
     }
 
     /// Collects dependency metrics
-    async fn collect_dependency_metrics(repo_path: &Path) -> Option<DependencyMetrics> {
-        let mut total_dependencies = 0u32;
+    async fn collect_dependency_metrics(
+        repo_path: &Path,
+        octocrab: Option<Arc<Octocrab>>,
+        owner: Option<&str>,
+        repo: Option<&str>,
+    ) -> Option<DependencyMetrics> {
         let mut direct_dependencies = 0u32;
         let mut dev_dependencies = 0u32;
         let mut package_managers = Vec::new();
@@ -1457,25 +1592,161 @@ impl GithubSearch {
         if repo_path.join("go.mod").exists() {
             package_managers.push("Go modules".to_string());
             if let Ok(content) = std::fs::read_to_string(repo_path.join("go.mod")) {
-                direct_dependencies += content.lines().filter(|l| l.trim().starts_with("require")).count() as u32;
+                let mut in_require_block = false;
+                for line in content.lines() {
+                    let trimmed = line.trim();
+
+                    // Check for start of require block
+                    if trimmed.starts_with("require (") || trimmed == "require (" {
+                        in_require_block = true;
+                        continue;
+                    }
+
+                    // Check for end of require block
+                    if in_require_block && trimmed.starts_with(')') {
+                        in_require_block = false;
+                        continue;
+                    }
+
+                    // Count dependencies inside require block
+                    if in_require_block && !trimmed.is_empty() && !trimmed.starts_with("//") {
+                        direct_dependencies += 1;
+                    }
+
+                    // Handle single-line require statements
+                    if !in_require_block && trimmed.starts_with("require ") && !trimmed.contains('(') {
+                        direct_dependencies += 1;
+                    }
+                }
             }
             if repo_path.join("go.sum").exists() {
                 lock_files_present = true;
             }
         }
         
-        total_dependencies = direct_dependencies + dev_dependencies;
+        let total_dependencies = direct_dependencies + dev_dependencies;
+        
+        // Calculate freshness score based on dependency management practices
+        let dependency_freshness_score = if lock_files_present {
+            // Lock files present = dependencies are pinned and managed
+            0.7
+        } else if !package_managers.is_empty() {
+            // Has package manager but no lock file = less fresh
+            0.4
+        } else {
+            // No dependency management detected
+            0.0
+        };
+        
+        // Query Dependabot API for vulnerable dependencies if available
+        let vulnerable_dependencies = if let (Some(octocrab), Some(owner), Some(repo)) = (&octocrab, owner, repo) {
+            match octocrab
+                .repos(owner, repo)
+                .dependabot()
+                .get_alerts()
+                .await
+            {
+                Ok(page) => {
+                    // Count open alerts
+                    page.items.iter()
+                        .filter(|alert| matches!(alert.state, octocrab::models::repos::dependabot::State::Open))
+                        .count() as u32
+                },
+                Err(_) => 0, // API call failed - graceful degradation
+            }
+        } else {
+            0 // API credentials not available
+        };
         
         Some(DependencyMetrics {
             total_dependencies,
             direct_dependencies,
             dev_dependencies,
-            outdated_dependencies: 0, // Would need version checking
-            vulnerable_dependencies: 0, // Would need security audit
-            dependency_freshness_score: 0.5, // Default
+            // Detecting outdated dependencies requires external APIs (npm registry, crates.io, PyPI, etc.)
+            // to compare current versions against latest available. This would add significant latency
+            // and external dependencies. Returns 0 to indicate this metric is not calculated locally.
+            outdated_dependencies: 0,
+            vulnerable_dependencies,
+            dependency_freshness_score,
             package_managers,
             lock_files_present,
         })
+    }
+
+    /// Counts CVE references in documentation and security files
+    fn count_cve_references(repo_path: &Path) -> u32 {
+        lazy_static! {
+            static ref CVE_RE: Regex = Regex::new(r"CVE-\d{4}-\d{4,}").unwrap_or_else(|_| Regex::new("").unwrap());
+        }
+
+        let mut cve_count = 0u32;
+        let check_files = [
+            "SECURITY.md",
+            "CHANGELOG.md",
+            "HISTORY.md",
+            "README.md",
+            ".github/SECURITY.md"
+        ];
+
+        for file_name in &check_files {
+            let file_path = repo_path.join(file_name);
+            if let Ok(content) = std::fs::read_to_string(&file_path) {
+                cve_count += CVE_RE.find_iter(&content).count() as u32;
+            }
+        }
+
+        // Also check docs directory
+        let docs_dir = repo_path.join("docs");
+        if docs_dir.exists() {
+            for entry in WalkDir::new(&docs_dir)
+                .max_depth(2)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                if entry.file_type().is_file() {
+                    if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                        cve_count += CVE_RE.find_iter(&content).count() as u32;
+                    }
+                }
+            }
+        }
+
+        cve_count
+    }
+
+    /// Detects potential secrets in code files
+    fn detect_secrets(repo_path: &Path) -> bool {
+        lazy_static! {
+            static ref API_KEY_RE: Regex = Regex::new(r#"(?i)(api[_-]?key|apikey)\s*[:=]\s*['"][a-zA-Z0-9_-]{20,}['"]"#).unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref AWS_KEY_RE: Regex = Regex::new(r"(?i)(aws_access_key_id|aws_secret_access_key)\s*[:=]").unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref PRIVATE_KEY_RE: Regex = Regex::new(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----").unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref PASSWORD_RE: Regex = Regex::new(r#"(?i)(password|passwd|pwd)\s*[:=]\s*['"][^'"]{8,}['"]"#).unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref TOKEN_RE: Regex = Regex::new(r#"(?i)(token|secret|auth)\s*[:=]\s*['"][a-zA-Z0-9_-]{20,}['"]"#).unwrap_or_else(|_| Regex::new("").unwrap());
+        }
+
+        for entry in WalkDir::new(repo_path)
+            .max_depth(3)
+            .into_iter()
+            .filter_entry(|e| !is_hidden(e) && !is_git_dir(e) && !is_vendor_dir(e))
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+
+            let path = entry.path();
+            if let Ok(content) = std::fs::read_to_string(path) {
+                if API_KEY_RE.is_match(&content) ||
+                   AWS_KEY_RE.is_match(&content) ||
+                   PRIVATE_KEY_RE.is_match(&content) ||
+                   PASSWORD_RE.is_match(&content) ||
+                   TOKEN_RE.is_match(&content) {
+                    return true;
+                }
+            }
+        }
+
+        false
     }
 
     /// Collects structure metrics
@@ -1550,7 +1821,7 @@ fn calculate_structure_score(
     has_examples: bool,
     has_bin: bool,
 ) -> f32 {
-    let mut score = 0.0;
+    let mut score: f32 = 0.0;
     
     if has_src || has_lib {
         score += 0.3;
@@ -1572,4 +1843,169 @@ fn calculate_structure_score(
     }
     
     score.min(1.0)
+}
+
+// ============================================================================
+// SearchProvider trait implementation
+// ============================================================================
+
+impl SearchProvider for GithubSearch {
+    /// Executes a repository search with the instance's default configuration.
+    ///
+    /// This method:
+    /// 1. Uses the pre-configured cache, rate limiter, and concurrency controls
+    /// 2. Spawns an async task to perform the search
+    /// 3. Returns a SearchSession stream that will yield the complete result
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use gitgix::github::{GithubSearch, SearchProvider, SearchQuery};
+    /// use futures::StreamExt;
+    ///
+    /// #[tokio::main]
+    /// async fn main() {
+    ///     let search = GithubSearch::new("github_token".to_string()).unwrap();
+    ///     let query = SearchQuery {
+    ///         terms: vec!["rust".to_string(), "async".to_string()],
+    ///         language: Some("Rust".to_string()),
+    ///         min_stars: 100,
+    ///         license: None,
+    ///         created_after: None,
+    ///         pushed_after: None,
+    ///         topic: None,
+    ///         user: None,
+    ///         org: None,
+    ///         exclude_forks: true,
+    ///         exclude_archived: true,
+    ///     };
+    ///     
+    ///     let mut session = search.search(query);
+    ///     while let Some(result) = session.next().await {
+    ///         match result {
+    ///             Ok(output) => {
+    ///                 println!("Found {} repositories", output.results.len());
+    ///                 for repo in output.results {
+    ///                     println!("  - {} ({} stars)", repo.name, repo.stars);
+    ///                 }
+    ///             }
+    ///             Err(e) => eprintln!("Search error: {}", e),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    fn search(&self, query: SearchQuery) -> SearchSession {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        
+        // Clone all necessary data for the spawned task
+        let octocrab = self.octocrab.clone();
+        let cache = self.cache.clone();
+        let concurrency = self.concurrency.clone();
+        let token = self.token.clone();
+        let config = self.config.clone();
+        let rate_limiter = self.rate_limiter.clone();
+
+        // Spawn async task to perform the search
+        tokio::spawn(async move {
+            let result = Self::run_search(
+                query,
+                octocrab,
+                cache,
+                concurrency,
+                token,
+                config,
+                rate_limiter,
+            ).await;
+            
+            // Send the result through the channel (ignore send errors if receiver dropped)
+            let _ = tx.send(result).await;
+        });
+
+        SearchSession::new(rx)
+    }
+
+    /// Executes a repository search with a custom configuration.
+    ///
+    /// This method allows overriding the search behavior with custom settings
+    /// while still using the instance's authentication and infrastructure.
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - The search query parameters
+    /// * `config` - Custom search configuration (cache size, concurrency, timeouts, etc.)
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use gitgix::github::{GithubSearch, SearchProvider, SearchQuery, SearchConfig};
+    /// use std::time::Duration;
+    /// use futures::StreamExt;
+    ///
+    /// #[tokio::main]
+    /// async fn main() {
+    ///     let search = GithubSearch::new("github_token".to_string()).unwrap();
+    ///     
+    ///     let query = SearchQuery {
+    ///         terms: vec!["machine-learning".to_string()],
+    ///         language: Some("Python".to_string()),
+    ///         min_stars: 1000,
+    ///         license: None,
+    ///         created_after: None,
+    ///         pushed_after: None,
+    ///         topic: None,
+    ///         user: None,
+    ///         org: None,
+    ///         exclude_forks: true,
+    ///         exclude_archived: true,
+    ///     };
+    ///     
+    ///     // Use custom config with higher concurrency and longer timeout
+    ///     let config = SearchConfig {
+    ///         cache_capacity: 2000,
+    ///         concurrency_limit: 20,
+    ///         max_file_size: 2_097_152, // 2MB
+    ///         max_repo_size: 2_147_483_648, // 2GB
+    ///         fetch_timeout: Duration::from_secs(60),
+    ///         api_timeout: Duration::from_secs(20),
+    ///         rate_limit_buffer: 50,
+    ///         cache_ttl: Duration::from_secs(7200), // 2 hours
+    ///     };
+    ///     
+    ///     let mut session = search.search_with_config(query, config);
+    ///     while let Some(result) = session.next().await {
+    ///         match result {
+    ///             Ok(output) => println!("Search completed: {} repos", output.results.len()),
+    ///             Err(e) => eprintln!("Error: {}", e),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    fn search_with_config(&self, query: SearchQuery, config: SearchConfig) -> SearchSession {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        
+        // Clone all necessary data for the spawned task
+        let octocrab = self.octocrab.clone();
+        let cache = self.cache.clone();
+        let concurrency = self.concurrency.clone();
+        let token = self.token.clone();
+        let rate_limiter = self.rate_limiter.clone();
+
+        // Spawn async task to perform the search with custom config
+        tokio::spawn(async move {
+            let result = Self::run_search(
+                query,
+                octocrab,
+                cache,
+                concurrency,
+                token,
+                config, // Use the provided config instead of self.config
+                rate_limiter,
+            ).await;
+            
+            // Send the result through the channel (ignore send errors if receiver dropped)
+            let _ = tx.send(result).await;
+        });
+
+        SearchSession::new(rx)
+    }
 }

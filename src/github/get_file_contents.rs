@@ -15,13 +15,14 @@ pub fn get_file_contents(
 ) -> AsyncTask<Result<Vec<Content>, GitHubError>> {
     let (owner, repo, path) = (owner.into(), repo.into(), path.into());
     spawn_task(async move {
-        Ok(inner
-            .repos(&owner, &repo)
-            .get_content()
-            .path(&path)
-            .r#ref(reference)
-            .send()
-            .await
-            .map_err(GitHubError::from)?)
+        let handler = inner.repos(&owner, &repo);
+        let mut req = handler.get_content().path(&path);
+        
+        if let Some(r) = reference {
+            req = req.r#ref(r);
+        }
+        
+        let content_items = req.send().await.map_err(GitHubError::from)?;
+        Ok(content_items.items)
     })
 }

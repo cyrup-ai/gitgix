@@ -4,7 +4,7 @@ use crate::runtime::{AsyncStream, EmitterBuilder};
 use crate::github::error::GitHubError;
 use octocrab::models::issues::Issue;
 use octocrab::models::IssueState;
-use octocrab::Page;
+use octocrab::{params, Page};
 use std::sync::Arc;
 
 /// List issues with optional filters. Uses a stream because the result can be large.
@@ -26,22 +26,42 @@ pub fn list_issues(
     let builder = EmitterBuilder::new(Box::new(move || {
         Box::pin(async move {
             let mut issues = Vec::new();
-            let mut req = inner.issues(&owner, &repo).list();
+            let issues_handler = inner.issues(&owner, &repo);
+            let mut req = issues_handler.list();
 
             if let Some(state) = state {
-                req = req.state(state);
+                let param_state = match state {
+                    IssueState::Open => params::State::Open,
+                    IssueState::Closed => params::State::Closed,
+                    _ => params::State::All,
+                };
+                req = req.state(param_state);
             }
             if let Some(labels) = &labels {
-                req = req.labels(labels.clone());
+                req = req.labels(labels);
             }
             if let Some(sort) = &sort {
-                req = req.sort(sort);
+                let sort_param = match sort.as_str() {
+                    "created" => params::issues::Sort::Created,
+                    "updated" => params::issues::Sort::Updated,
+                    "comments" => params::issues::Sort::Comments,
+                    _ => params::issues::Sort::Created,
+                };
+                req = req.sort(sort_param);
             }
             if let Some(direction) = &direction {
-                req = req.direction(direction);
+                let dir_param = match direction.as_str() {
+                    "asc" => params::Direction::Ascending,
+                    "desc" => params::Direction::Descending,
+                    _ => params::Direction::Descending,
+                };
+                req = req.direction(dir_param);
             }
             if let Some(since) = &since {
-                req = req.since(since);
+                // Parse the string to DateTime
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(since) {
+                    req = req.since(dt.with_timezone(&chrono::Utc));
+                }
             }
             if let Some(page) = page {
                 req = req.page(page);

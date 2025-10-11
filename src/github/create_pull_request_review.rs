@@ -14,26 +14,31 @@ pub fn create_pull_request_review(
     body: Option<String>,
     event: ReviewAction,
     commit_id: Option<String>,
-    comments: Option<Vec<octocrab::params::pulls::ReviewComment>>,
+    comments: Option<Vec<octocrab::models::pulls::ReviewComment>>,
 ) -> AsyncTask<Result<Review, GitHubError>> {
     let (owner, repo) = (owner.into(), repo.into());
 
     spawn_task(async move {
-        let mut req = inner
-            .pulls(&owner, &repo)
-            .create_review(pr_number)
-            .event(event);
+        let mut review_data = serde_json::json!({
+            "event": event,
+        });
 
-        if let Some(body) = body {
-            req = req.body(body);
+        if let Some(b) = body {
+            review_data["body"] = serde_json::json!(b);
         }
         if let Some(cid) = commit_id {
-            req = req.commit_id(cid);
+            review_data["commit_id"] = serde_json::json!(cid);
         }
         if let Some(cmnts) = comments {
-            req = req.comments(cmnts);
+            review_data["comments"] = serde_json::json!(cmnts);
         }
 
-        Ok(req.send().await.map_err(GitHubError::from)?)
+        Ok(inner
+            .post(
+                format!("/repos/{owner}/{repo}/pulls/{pr_number}/reviews"),
+                Some(&review_data),
+            )
+            .await
+            .map_err(GitHubError::from)?)
     })
 }

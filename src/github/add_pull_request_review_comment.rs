@@ -22,39 +22,51 @@ pub fn add_pull_request_review_comment(
     in_reply_to: Option<u64>,
 ) -> AsyncTask<Result<octocrab::models::pulls::ReviewComment, GitHubError>> {
     let (owner, repo) = (owner.into(), repo.into());
-    let body = body.into();
+    let body_str = body.into();
 
     spawn_task(async move {
-        let mut builder = inner
-            .pulls(&owner, &repo)
-            .create_review_comment(pr_number, body);
-
-        if let Some(rid) = in_reply_to {
-            builder = builder.in_reply_to(rid);
-        } else {
-            builder = builder
-                .commit_id(
-                    commit_id.ok_or_else(|| GitHubError::Custom("commit_id required".into()))?,
-                )
-                .path(path.ok_or_else(|| GitHubError::Custom("path required".into()))?);
-
-            if let Some(l) = line {
-                builder = builder.line(l);
-            }
-            if let Some(s) = side {
-                builder = builder.side(s);
-            }
-            if let Some(sl) = start_line {
-                builder = builder.start_line(sl);
-            }
-            if let Some(ss) = start_side {
-                builder = builder.start_side(ss);
-            }
-            if let Some(st) = subject_type {
-                builder = builder.subject_type(st);
-            }
+        // If this is a reply to an existing comment, use reply_to_comment
+        if let Some(comment_id) = in_reply_to {
+            return Ok(inner
+                .pulls(&owner, &repo)
+                .reply_to_comment(pr_number, octocrab::models::CommentId(comment_id), body_str)
+                .await
+                .map_err(GitHubError::from)?);
         }
 
-        Ok(builder.send().await.map_err(GitHubError::from)?)
+        // Otherwise, create a new review comment via direct POST
+        let mut comment_data = serde_json::json!({
+            "body": body_str,
+        });
+
+        if let Some(cid) = commit_id {
+            comment_data["commit_id"] = serde_json::json!(cid);
+        }
+        if let Some(p) = path {
+            comment_data["path"] = serde_json::json!(p);
+        }
+        if let Some(l) = line {
+            comment_data["line"] = serde_json::json!(l);
+        }
+        if let Some(s) = side {
+            comment_data["side"] = serde_json::json!(s);
+        }
+        if let Some(sl) = start_line {
+            comment_data["start_line"] = serde_json::json!(sl);
+        }
+        if let Some(ss) = start_side {
+            comment_data["start_side"] = serde_json::json!(ss);
+        }
+        if let Some(st) = subject_type {
+            comment_data["subject_type"] = serde_json::json!(st);
+        }
+
+        Ok(inner
+            .post(
+                format!("/repos/{owner}/{repo}/pulls/{pr_number}/comments"),
+                Some(&comment_data),
+            )
+            .await
+            .map_err(GitHubError::from)?)
     })
 }

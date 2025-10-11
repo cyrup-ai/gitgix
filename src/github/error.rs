@@ -28,6 +28,14 @@ pub enum GitHubError {
     /// Rate limit exceeded
     #[error("Rate limit exceeded")]
     RateLimitExceeded,
+
+    /// Custom error with message
+    #[error("{0}")]
+    Custom(String),
+
+    /// Other error with message
+    #[error("{0}")]
+    Other(String),
 }
 
 /// Convenience result alias for GitHub operations

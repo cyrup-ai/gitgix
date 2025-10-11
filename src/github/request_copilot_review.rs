@@ -23,7 +23,7 @@ pub fn request_copilot_review(
         );
 
         inner
-            .post::<(), ()>(route, &())
+            .post::<(), ()>(route, Some(&()))
             .await
             .map_err(GitHubError::from)?;
         Ok(())

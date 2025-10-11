@@ -2,7 +2,8 @@
 
 use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::pulls::{PullRequest, ReviewState};
+use octocrab::models::pulls::PullRequest;
+use octocrab::params;
 use std::sync::Arc;
 
 /// Update an existing pull-request.
@@ -14,14 +15,15 @@ pub fn update_pull_request(
     pr_number: u64,
     title: Option<String>,
     body: Option<String>,
-    state: Option<ReviewState>,
+    state: Option<params::pulls::State>,
     base: Option<String>,
     maintainer_can_modify: Option<bool>,
 ) -> AsyncTask<Result<PullRequest, GitHubError>> {
     let (owner, repo) = (owner.into(), repo.into());
 
     spawn_task(async move {
-        let mut req = inner.pulls(&owner, &repo).update(pr_number);
+        let pulls_handler = inner.pulls(&owner, &repo);
+        let mut req = pulls_handler.update(pr_number);
 
         if let Some(t) = title {
             req = req.title(t);

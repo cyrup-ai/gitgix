@@ -23,22 +23,23 @@ pub fn update_issue(
     let owner = owner.into();
     let repo = repo.into();
     spawn_task(async move {
-        let mut req = inner.issues(&owner, &repo).update(issue_number);
+        let handler = inner.issues(&owner, &repo);
+        let mut req = handler.update(issue_number);
 
-        if let Some(t) = title {
-            req = req.title(t);
+        if let Some(ref t) = title {
+            req = req.title(t.as_str());
         }
-        if let Some(b) = body {
-            req = req.body(b);
+        if let Some(ref b) = body {
+            req = req.body(b.as_str());
         }
         if let Some(s) = state {
             req = req.state(s);
         }
-        if let Some(lbs) = labels {
-            req = req.labels(lbs);
+        if let Some(ref lbs) = labels {
+            req = req.labels(lbs.as_slice());
         }
-        if let Some(asgs) = assignees {
-            req = req.assignees(asgs);
+        if let Some(ref asgs) = assignees {
+            req = req.assignees(asgs.as_slice());
         }
         if let Some(ms) = milestone {
             req = req.milestone(ms);

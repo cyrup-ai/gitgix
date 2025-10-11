@@ -24,10 +24,10 @@ pub fn create_pull_request(
     let base = base.into();
 
     spawn_task(async move {
-        let mut req = inner
-            .pulls(&owner, &repo)
-            .create(&head, &base, &title)
-            .body(body.unwrap_or_default());
+        let handler = inner.pulls(&owner, &repo);
+        let mut req = handler.create(&head, &base, &title);
+        
+        req = req.body(body.unwrap_or_default());
 
         if let Some(d) = draft {
             req = req.draft(d);

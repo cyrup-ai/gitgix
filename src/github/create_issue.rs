@@ -20,10 +20,10 @@ pub fn create_issue(
     let repo = repo.into();
     let title = title.into();
     spawn_task(async move {
-        let mut req = inner
-            .issues(&owner, &repo)
-            .create(title)
-            .body(body.unwrap_or_default());
+        let issues_handler = inner.issues(&owner, &repo);
+        let mut req = issues_handler.create(title);
+        
+        req = req.body(body.unwrap_or_default());
 
         if let Some(asgs) = assignees {
             req = req.assignees(asgs);
