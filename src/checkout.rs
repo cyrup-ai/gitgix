@@ -32,8 +32,6 @@ impl CheckoutOpts {
 
 /// Execute checkout operation with the given options.
 pub fn checkout(repo: RepoHandle, opts: CheckoutOpts) -> AsyncTask<GitResult<()>> {
-    let gix_repo = repo.clone_inner();
-    
     AsyncTask::spawn(move || {
         let CheckoutOpts {
             reference,
@@ -42,6 +40,7 @@ pub fn checkout(repo: RepoHandle, opts: CheckoutOpts) -> AsyncTask<GitResult<()>
 
         // Resolve the reference to ensure it exists
         use gix::bstr::ByteSlice;
+        let gix_repo = repo.raw();
         let parsed = gix_repo.rev_parse(reference.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid reference '{}': {}", reference, e))
         })?;

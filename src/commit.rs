@@ -105,8 +105,6 @@ impl CommitOpts {
 
 /// Execute commit operation with the given options.
 pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitId>> {
-    let gix_repo = repo.clone_inner();
-    
     AsyncTask::spawn(move || {
         let CommitOpts {
             message,
@@ -122,6 +120,8 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             ));
         }
 
+        let gix_repo = repo.raw();
+        
         // Get the repository's index (unused in simplified implementation)
         let _index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
 
@@ -132,7 +132,7 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             head.tree_id().map_err(|e| GitError::Gix(Box::new(e)))?.detach()
         } else {
             // Empty repo - create an empty tree
-            gix_repo.write_object(&gix::objs::Tree::empty()).map_err(|e| GitError::Gix(Box::new(e)))?.detach()
+            gix_repo.write_object(gix::objs::Tree::empty()).map_err(|e| GitError::Gix(Box::new(e)))?.detach()
         };
 
         // Get current HEAD commit (if any) for parent

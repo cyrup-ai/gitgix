@@ -74,15 +74,8 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
             path: _,  // TODO: path filtering not yet implemented
         } = opts;
 
-        // Extract repo once
-        let gix_repo = match repo.raw() {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = tx.send(Err(e));
-                return;
-            }
-        };
-
+        let gix_repo = repo.raw();
+        
         // Create revision walker
         let head_id = match gix_repo.head_id() {
             Ok(id) => id,
@@ -114,7 +107,7 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
                 Ok(info) => {
                     match gix_repo
                         .find_object(info.id)
-                        .and_then(|obj| Ok(obj.into_commit()))
+                        .map(|obj| obj.into_commit())
                     {
                         Ok(commit) => {
                             let commit_time = match commit.time() {

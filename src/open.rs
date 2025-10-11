@@ -68,7 +68,7 @@ pub fn init_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>> {
     AsyncTask::spawn(move || {
         // Create the directory if it doesn't exist
         if !path.exists() {
-            std::fs::create_dir_all(&path).map_err(|e| GitError::Io(e))?;
+            std::fs::create_dir_all(&path).map_err(GitError::Io)?;
         }
 
         // Check if it's already a repository
@@ -93,7 +93,7 @@ pub fn init_bare_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle
     AsyncTask::spawn(move || {
         // Create the directory if it doesn't exist
         if !path.exists() {
-            std::fs::create_dir_all(&path).map_err(|e| GitError::Io(e))?;
+            std::fs::create_dir_all(&path).map_err(GitError::Io)?;
         }
 
         // Check if it's already a repository
@@ -266,7 +266,7 @@ mod tests {
         assert!(open_result.is_ok());
 
         let repo_handle = open_result.unwrap().unwrap();
-        assert!(!repo_handle.raw().unwrap().is_bare());
+        assert!(!repo_handle.raw().is_bare());
     }
 
     #[tokio::test]
@@ -286,7 +286,7 @@ mod tests {
         assert!(discover_result.is_ok());
 
         let repo_handle = discover_result.unwrap().unwrap();
-        assert!(!repo_handle.raw().unwrap().is_bare());
+        assert!(!repo_handle.raw().is_bare());
     }
 
     #[test]

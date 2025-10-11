@@ -67,9 +67,11 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             commit: _,
         } = opts;
 
+        let gix_repo = repo.raw();
+        
         // Resolve the target reference
         use gix::bstr::ByteSlice;
-        let parsed = repo.raw().rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
+        let parsed = gix_repo.rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid merge target '{}': {}", theirs, e))
         })?;
 
@@ -78,7 +80,7 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             .ok_or_else(|| GitError::InvalidInput(format!("Ambiguous merge target: {}", theirs)))?;
 
         // Get current HEAD commit
-        let mut head_ref = repo.raw().head().map_err(|e| GitError::Gix(e.into()))?;
+        let mut head_ref = gix_repo.head().map_err(|e| GitError::Gix(e.into()))?;
 
         let our_commit_id = head_ref
             .peel_to_commit_in_place()
@@ -92,12 +94,12 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
 
         // Check if their commit is an ancestor of ours (already merged)
         // Note: Simplified implementation - proper merge base checking would be needed
-        let _our_commit = repo.raw()
+        let _our_commit = gix_repo
             .find_object(our_commit_id)
             .map_err(|e| GitError::Gix(e.into()))?
             .into_commit();
 
-        let _their_commit = repo.raw()
+        let _their_commit = gix_repo
             .find_object(their_commit_id)
             .map_err(|e| GitError::Gix(e.into()))?
             .into_commit();
@@ -126,15 +128,40 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
 }
 
 /// Check if `ancestor` is an ancestor of `descendant`.
-fn is_ancestor(_repo: &RepoHandle, ancestor: CommitId, descendant: CommitId) -> GitResult<bool> {
-    // Simplified implementation - in practice, this would use a proper graph traversal
-    // For now, just check if they're the same commit
-    Ok(ancestor == descendant)
+///
+/// Returns true if starting from `descendant` and traversing parent links
+/// backwards through the commit graph, we can reach `ancestor`.
+/// Every commit is considered its own ancestor.
+fn is_ancestor(repo: &RepoHandle, ancestor: CommitId, descendant: CommitId) -> GitResult<bool> {
+    // Fast path: every commit is its own ancestor
+    if ancestor == descendant {
+        return Ok(true);
+    }
+    
+    let gix_repo = repo.raw();
+    
+    // Create a revision walker starting from descendant
+    let rev_walk = gix_repo
+        .rev_walk([descendant])
+        .all()
+        .map_err(|e| GitError::Gix(e.into()))?;
+    
+    // Traverse all commits reachable from descendant
+    for commit_result in rev_walk {
+        let info = commit_result.map_err(|e| GitError::Gix(e.into()))?;
+        if info.id == ancestor {
+            return Ok(true);
+        }
+    }
+    
+    // Ancestor not found in descendant's history
+    Ok(false)
 }
 
 /// Perform a fast-forward merge by updating HEAD to the target commit.
 fn fast_forward_merge(repo: &RepoHandle, target_commit: CommitId) -> GitResult<()> {
-    repo.raw().reference(
+    let gix_repo = repo.raw();
+    gix_repo.reference(
         "HEAD",
         target_commit,
         gix::refs::transaction::PreviousValue::Any,
@@ -157,8 +184,10 @@ fn create_merge_commit(
     // 3. Create a new tree object
     // 4. Create a commit with both parents
 
+    let gix_repo = repo.raw();
+    
     // Simplified implementation: create a merge commit with their tree
-    let their_commit_obj = repo.raw()
+    let their_commit_obj = gix_repo
         .find_object(their_commit)
         .map_err(|e| GitError::Gix(e.into()))?
         .try_into_commit()
@@ -173,7 +202,7 @@ fn create_merge_commit(
     let message = format!("Merge '{}'", their_name);
 
     // Create the merge commit - commit() updates HEAD automatically
-    let merge_commit_id = repo.raw()
+    let merge_commit_id = gix_repo
         .commit(
             "HEAD",
             &message,

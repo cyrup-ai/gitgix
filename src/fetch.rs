@@ -54,8 +54,6 @@ impl Default for FetchOpts {
 
 /// Execute fetch operation with the given options.
 pub fn fetch(repo: RepoHandle, opts: FetchOpts) -> AsyncTask<GitResult<()>> {
-    let gix_repo = repo.clone_inner();
-    
     AsyncTask::spawn(move || {
         let FetchOpts {
             remote,
@@ -66,6 +64,7 @@ pub fn fetch(repo: RepoHandle, opts: FetchOpts) -> AsyncTask<GitResult<()>> {
         // Find the remote
         use gix::bstr::ByteSlice;
         let remote_bstr = remote.as_bytes().as_bstr();
+        let gix_repo = repo.raw();
         let remote = gix_repo
             .find_remote(remote_bstr)
             .map_err(|e| GitError::InvalidInput(format!("Remote '{}' not found: {}", remote, e)))?;
