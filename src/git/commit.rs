@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{CommitId, GitError, GitResult, RepoHandle};
 
 /// Git signature (author/committer) information.

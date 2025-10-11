@@ -3,7 +3,7 @@
 //! This module provides the `BranchOpts` builder pattern and branch operation
 //! implementation for the GitGix service.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 use gix::refs::{FullName, Target};

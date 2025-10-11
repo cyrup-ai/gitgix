@@ -6,7 +6,6 @@
 use std::{
     collections::HashMap,
     fmt,
-    fs::Metadata,
     path::Path,
     pin::Pin,
     sync::Arc,
@@ -26,18 +25,16 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use thiserror::Error;
-use tokio::sync::mpsc::{self, Receiver};
+use tokio::sync::mpsc::Receiver;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tokio::time::sleep;
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{error, info, warn};
 
-use gix::{
-    remote,
-    Repository as GixRepository,
-};
-
-use crate::async_task::{AsyncStream, AsyncTask};
+use serde_json::Value as JsonValue;
+use toml::Value as TomlValue;
+use walkdir::WalkDir;
+use std::sync::atomic::AtomicBool;
 
 /// Configuration for search operations
 #[derive(Debug, Clone)]
@@ -99,29 +96,6 @@ pub enum SearchError {
 
     #[error("Configuration error: {0}")]
     ConfigError(String),
-}
-
-impl fmt::Display for SearchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ApiError(msg) => write!(f, "GitHub API error: {}", msg),
-            Self::LocalAnalysisError(msg) => write!(f, "Local analysis error: {}", msg),
-            Self::RateLimitExceeded { remaining, reset_time } => {
-                write!(f, "Rate limit exceeded. Remaining: {}, Reset: {}", remaining, reset_time)
-            }
-            Self::InvalidQuery { details } => write!(f, "Invalid query: {}", details),
-            Self::ResourceLimitExceeded { resource, limit } => {
-                write!(f, "Resource limit exceeded: {} > {}", resource, limit)
-            }
-            Self::NoResults { query } => write!(f, "No results for: {}", query),
-            Self::TimeoutError { operation, duration } => {
-                write!(f, "Timeout in {}: {:?}", operation, duration)
-            }
-            Self::AuthenticationError => write!(f, "Authentication failed"),
-            Self::AccessDenied { repo } => write!(f, "Access denied: {}", repo),
-            Self::ConfigError(msg) => write!(f, "Configuration error: {}", msg),
-        }
-    }
 }
 
 type SearchResult<T> = Result<T, SearchError>;
@@ -352,6 +326,14 @@ impl RepoCacheEntry {
     fn is_expired(&self, ttl: Duration) -> bool {
         Utc::now() - self.cached_at > chrono::Duration::from_std(ttl).unwrap_or_default()
     }
+}
+
+/// Internal helper struct for local analysis scores
+struct LocalScores {
+    overall_local: f32,
+    readme_score: f32,
+    coverage_score: f32,
+    metrics: Option<LocalMetrics>,
 }
 
 /// LRU cache with TTL support
@@ -814,7 +796,7 @@ impl GithubSearch {
                 security_score: 0.5, // Default value
             },
             activity_metrics: activity,
-            local_metrics: None, // Simplified for now
+            local_metrics: local_scores.metrics,
             errors: vec![],
         };
 
@@ -843,4 +825,751 @@ impl GithubSearch {
             latest_release: None,
         })
     }
+
+    /// Computes API-based quality metrics from repository metadata
+    async fn compute_api_metrics(
+        repo: &Repository,
+        activity: &Option<ActivityMetrics>,
+    ) -> (f32, ()) {
+        let mut score = 0.0;
+        
+        // Stars contribute to score
+        let stars = repo.stargazers_count.unwrap_or(0);
+        if stars > 1000 {
+            score += 0.3;
+        } else if stars > 100 {
+            score += 0.2;
+        } else if stars > 10 {
+            score += 0.1;
+        }
+        
+        // Forks contribute to score
+        let forks = repo.forks_count.unwrap_or(0);
+        if forks > 100 {
+            score += 0.2;
+        } else if forks > 10 {
+            score += 0.1;
+        }
+        
+        // Recent activity contributes to score
+        if let Some(act) = activity {
+            if act.commits_last_month > 0 {
+                score += 0.2;
+            }
+        }
+        
+        // License presence
+        if repo.license.is_some() {
+            score += 0.1;
+        }
+        
+        // Description presence
+        if repo.description.is_some() {
+            score += 0.1;
+        }
+        
+        // Topics presence
+        if let Some(topics) = &repo.topics {
+            if !topics.is_empty() {
+                score += 0.1;
+            }
+        }
+        
+        (score.min(1.0), ())
+    }
+
+    /// Performs local repository analysis by cloning and scanning
+    async fn local_analysis(
+        repo_name: &str,
+        url: &str,
+        _commit_sha: &str,
+        _token: &str,
+        _config: &SearchConfig,
+    ) -> SearchResult<LocalScores> {
+        // Create temp directory for cloning
+        let temp_dir = TempDir::new()
+            .map_err(|e| SearchError::LocalAnalysisError(format!("Temp dir: {}", e)))?;
+        
+        let repo_path = temp_dir.path();
+        
+        // Clone repository using gix
+        let _repo = match gix::prepare_clone(url, repo_path) {
+            Ok(mut prep) => {
+                match prep.fetch_then_checkout(gix::progress::Discard, &AtomicBool::new(false)) {
+                    Ok((repo, _)) => repo,
+                    Err(e) => {
+                        warn!("Clone failed for {}: {}", repo_name, e);
+                        return Ok(LocalScores {
+                            overall_local: 0.3,
+                            readme_score: 0.0,
+                            coverage_score: 0.0,
+                            metrics: None,
+                        });
+                    }
+                }
+            },
+            Err(e) => {
+                warn!("Clone prep failed for {}: {}", repo_name, e);
+                return Ok(LocalScores {
+                    overall_local: 0.3,
+                    readme_score: 0.0,
+                    coverage_score: 0.0,
+                    metrics: None,
+                });
+            }
+        };
+        
+        // Collect metrics with timeout protection
+        let local_metrics = match tokio::time::timeout(
+            Duration::from_secs(10),
+            Self::collect_local_metrics(repo_path)
+        ).await {
+            Ok(Some(metrics)) => metrics,
+            Ok(None) => {
+                warn!("Metrics collection failed for {}", repo_name);
+                return Ok(LocalScores {
+                    overall_local: 0.3,
+                    readme_score: 0.0,
+                    coverage_score: 0.0,
+                    metrics: None,
+                });
+            },
+            Err(_) => {
+                warn!("Timeout collecting metrics for {}", repo_name);
+                return Ok(LocalScores {
+                    overall_local: 0.3,
+                    readme_score: 0.0,
+                    coverage_score: 0.0,
+                    metrics: None,
+                });
+            }
+        };
+        
+        // Calculate scores from metrics
+        let readme_score = local_metrics.readme_quality.quality_score / 100.0;
+        let coverage_score = local_metrics.test_metrics.test_coverage_estimate;
+        let overall_local = (readme_score + coverage_score) / 2.0;
+        
+        Ok(LocalScores {
+            overall_local,
+            readme_score,
+            coverage_score,
+            metrics: Some(local_metrics),
+        })
+    }
+
+    /// Orchestrates collection of all local metrics
+    async fn collect_local_metrics(repo_path: &Path) -> Option<LocalMetrics> {
+        let readme_quality = Self::collect_readme_metrics(repo_path).await?;
+        let code_quality = Self::collect_code_quality_metrics(repo_path).await?;
+        let test_metrics = Self::collect_test_metrics(repo_path).await?;
+        let ci_cd_metrics = Self::collect_ci_cd_metrics(repo_path).await?;
+        let documentation_metrics = Self::collect_documentation_metrics(repo_path).await?;
+        let security_metrics = Self::collect_security_metrics(repo_path).await?;
+        let dependency_metrics = Self::collect_dependency_metrics(repo_path).await?;
+        let structure_metrics = Self::collect_structure_metrics(repo_path).await?;
+        
+        Some(LocalMetrics {
+            readme_quality,
+            code_quality,
+            test_metrics,
+            ci_cd_metrics,
+            documentation_metrics,
+            security_metrics,
+            dependency_metrics,
+            structure_metrics,
+        })
+    }
+
+    /// Collects README quality metrics
+    async fn collect_readme_metrics(repo_path: &Path) -> Option<ReadmeMetrics> {
+        lazy_static! {
+            static ref HEADER_RE: Regex = Regex::new(r"(?m)^#{1,6}\s+(.+)$").unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref CODE_BLOCK_RE: Regex = Regex::new(r"```[\s\S]*?```").unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref LINK_RE: Regex = Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref IMAGE_RE: Regex = Regex::new(r"!\[([^\]]*)\]\(([^)]+)\)").unwrap_or_else(|_| Regex::new("").unwrap());
+            static ref BADGE_RE: Regex = Regex::new(r"!\[([^\]]*)\]\(https://img\.shields\.io/[^)]+\)").unwrap_or_else(|_| Regex::new("").unwrap());
+        }
+        
+        // Find README file (case-insensitive)
+        let readme_variants = ["README.md", "README.txt", "README.rst", "README", "Readme.md", "readme.md"];
+        
+        let mut readme_path = None;
+        for variant in &readme_variants {
+            let path = repo_path.join(variant);
+            if path.exists() {
+                readme_path = Some(path);
+                break;
+            }
+        }
+        
+        let readme_path = readme_path?;
+        let content = std::fs::read_to_string(&readme_path).ok()?;
+        
+        let length = content.len() as u32;
+        let sections_count = HEADER_RE.find_iter(&content).count() as u32;
+        let code_blocks_count = CODE_BLOCK_RE.find_iter(&content).count() as u32;
+        let links_count = LINK_RE.find_iter(&content).count() as u32;
+        let images_count = IMAGE_RE.find_iter(&content).count() as u32;
+        let badges_count = BADGE_RE.find_iter(&content).count() as u32;
+        
+        let content_lower = content.to_lowercase();
+        let table_of_contents = content_lower.contains("table of contents") || content_lower.contains("## contents");
+        let installation_instructions = content_lower.contains("install") || content_lower.contains("setup");
+        let usage_examples = content_lower.contains("usage") || content_lower.contains("example") || code_blocks_count > 0;
+        let api_documentation = content_lower.contains("api") || content_lower.contains("reference");
+        let license_mentioned = content_lower.contains("license") || content_lower.contains("mit") || content_lower.contains("apache");
+        let contributing_guidelines = content_lower.contains("contribut");
+        
+        // Calculate quality score
+        let mut quality_score = 0.0;
+        if length > 1000 { quality_score += 20.0; } else if length > 500 { quality_score += 10.0; }
+        if sections_count >= 5 { quality_score += 20.0; } else if sections_count >= 3 { quality_score += 10.0; }
+        if code_blocks_count > 0 { quality_score += 15.0; }
+        if links_count > 3 { quality_score += 10.0; }
+        if images_count > 0 { quality_score += 5.0; }
+        if badges_count > 0 { quality_score += 5.0; }
+        if table_of_contents { quality_score += 5.0; }
+        if installation_instructions { quality_score += 10.0; }
+        if usage_examples { quality_score += 10.0; }
+        if api_documentation { quality_score += 5.0; }
+        if license_mentioned { quality_score += 5.0; }
+        if contributing_guidelines { quality_score += 5.0; }
+        
+        Some(ReadmeMetrics {
+            exists: true,
+            length,
+            sections_count,
+            code_blocks_count,
+            links_count,
+            images_count,
+            badges_count,
+            table_of_contents,
+            installation_instructions,
+            usage_examples,
+            api_documentation,
+            license_mentioned,
+            contributing_guidelines,
+            quality_score: quality_score.min(100.0),
+        })
+    }
+
+    /// Collects code quality metrics
+    async fn collect_code_quality_metrics(repo_path: &Path) -> Option<CodeQualityMetrics> {
+        let mut total_lines = 0u32;
+        let mut code_lines = 0u32;
+        let mut comment_lines = 0u32;
+        let mut blank_lines = 0u32;
+        let mut files_count = 0u32;
+        let mut languages: HashMap<String, u32> = HashMap::new();
+        
+        for entry in WalkDir::new(repo_path)
+            .into_iter()
+            .filter_entry(|e| !is_hidden(e) && !is_git_dir(e) && !is_vendor_dir(e))
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            
+            let path = entry.path();
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            
+            // Detect language by extension
+            let lang = match ext {
+                "rs" => "Rust",
+                "py" => "Python",
+                "js" | "jsx" => "JavaScript",
+                "ts" | "tsx" => "TypeScript",
+                "go" => "Go",
+                "java" => "Java",
+                "c" | "h" => "C",
+                "cpp" | "cc" | "cxx" | "hpp" => "C++",
+                "rb" => "Ruby",
+                "php" => "PHP",
+                "swift" => "Swift",
+                "kt" | "kts" => "Kotlin",
+                "cs" => "C#",
+                "sh" | "bash" => "Shell",
+                _ => continue,
+            };
+            
+            files_count += 1;
+            *languages.entry(lang.to_string()).or_insert(0) += 1;
+            
+            if let Ok(content) = std::fs::read_to_string(path) {
+                for line in content.lines() {
+                    total_lines += 1;
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        blank_lines += 1;
+                    } else if trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*") {
+                        comment_lines += 1;
+                    } else {
+                        code_lines += 1;
+                    }
+                }
+            }
+        }
+        
+        let comment_ratio = if total_lines > 0 {
+            comment_lines as f32 / total_lines as f32
+        } else {
+            0.0
+        };
+        
+        Some(CodeQualityMetrics {
+            total_lines,
+            code_lines,
+            comment_lines,
+            blank_lines,
+            comment_ratio,
+            average_function_length: 0.0, // Simplified
+            cyclomatic_complexity: 0.0,   // Simplified
+            duplicate_code_ratio: 0.0,     // Simplified
+            files_count,
+            languages,
+        })
+    }
+
+    /// Collects test metrics
+    async fn collect_test_metrics(repo_path: &Path) -> Option<TestMetrics> {
+        let mut test_files_count = 0u32;
+        let mut test_lines = 0u32;
+        let mut test_frameworks = Vec::new();
+        let mut has_unit_tests = false;
+        let mut has_integration_tests = false;
+        let mut has_e2e_tests = false;
+        let mut has_benchmark_tests = false;
+        
+        // Check for test directories
+        let test_dirs = ["test", "tests", "__tests__", "spec", "e2e"];
+        let mut has_test_dir = false;
+        for dir in &test_dirs {
+            if repo_path.join(dir).exists() {
+                has_test_dir = true;
+                if *dir == "e2e" {
+                    has_e2e_tests = true;
+                }
+                break;
+            }
+        }
+        
+        // Scan for test files
+        for entry in WalkDir::new(repo_path)
+            .into_iter()
+            .filter_entry(|e| !is_hidden(e) && !is_git_dir(e) && !is_vendor_dir(e))
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            
+            let path = entry.path();
+            let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            
+            // Check if it's a test file
+            let is_test_file = file_name.contains("_test.") || 
+                               file_name.contains("_spec.") || 
+                               file_name.starts_with("test_") ||
+                               file_name.contains(".test.") ||
+                               file_name.contains(".spec.") ||
+                               path.components().any(|c| {
+                                   let s = c.as_os_str().to_str().unwrap_or("");
+                                   test_dirs.contains(&s)
+                               });
+            
+            if is_test_file {
+                test_files_count += 1;
+                
+                if let Ok(content) = std::fs::read_to_string(path) {
+                    test_lines += content.lines().count() as u32;
+                    
+                    // Detect frameworks
+                    if content.contains("pytest") || content.contains("unittest") {
+                        if !test_frameworks.contains(&"pytest".to_string()) {
+                            test_frameworks.push("pytest".to_string());
+                        }
+                    }
+                    if content.contains("jest") || content.contains("describe(") {
+                        if !test_frameworks.contains(&"jest".to_string()) {
+                            test_frameworks.push("jest".to_string());
+                        }
+                    }
+                    if content.contains("#[test]") || content.contains("#[cfg(test)]") {
+                        if !test_frameworks.contains(&"cargo test".to_string()) {
+                            test_frameworks.push("cargo test".to_string());
+                        }
+                    }
+                    if content.contains("@Test") {
+                        if !test_frameworks.contains(&"JUnit".to_string()) {
+                            test_frameworks.push("JUnit".to_string());
+                        }
+                    }
+                    
+                    // Detect test types
+                    if file_name.contains("unit") {
+                        has_unit_tests = true;
+                    }
+                    if file_name.contains("integration") || file_name.contains("integ") {
+                        has_integration_tests = true;
+                    }
+                    if file_name.contains("e2e") || file_name.contains("end-to-end") {
+                        has_e2e_tests = true;
+                    }
+                    if file_name.contains("bench") {
+                        has_benchmark_tests = true;
+                    }
+                }
+            }
+        }
+        
+        let has_tests = test_files_count > 0 || has_test_dir;
+        let test_to_code_ratio = if test_lines > 0 {
+            0.3 // Simplified estimation
+        } else {
+            0.0
+        };
+        
+        let test_coverage_estimate = if has_tests {
+            if test_files_count > 10 { 0.7 } else if test_files_count > 5 { 0.5 } else { 0.3 }
+        } else {
+            0.0
+        };
+        
+        Some(TestMetrics {
+            has_tests,
+            test_files_count,
+            test_lines,
+            test_coverage_estimate,
+            test_frameworks,
+            integration_tests: has_integration_tests,
+            unit_tests: has_unit_tests || has_tests,
+            e2e_tests: has_e2e_tests,
+            benchmark_tests: has_benchmark_tests,
+            test_to_code_ratio,
+        })
+    }
+
+    /// Collects CI/CD metrics
+    async fn collect_ci_cd_metrics(repo_path: &Path) -> Option<CiCdMetrics> {
+        let mut ci_providers = Vec::new();
+        let mut workflow_files = 0u32;
+        let mut has_ci = false;
+        let mut test_automation = false;
+        let mut deployment_automation = false;
+        let mut code_quality_checks = false;
+        let mut security_scanning = false;
+        let mut dependency_updates = false;
+        let mut release_automation = false;
+        
+        // Check for GitHub Actions
+        let gh_actions = repo_path.join(".github/workflows");
+        if gh_actions.exists() {
+            has_ci = true;
+            ci_providers.push("GitHub Actions".to_string());
+            if let Ok(entries) = std::fs::read_dir(&gh_actions) {
+                workflow_files = entries.count() as u32;
+            }
+            
+            // Scan workflow files
+            for entry in WalkDir::new(&gh_actions).into_iter().filter_map(|e| e.ok()) {
+                if entry.file_type().is_file() {
+                    if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                        if content.contains("test") || content.contains("cargo test") || content.contains("npm test") {
+                            test_automation = true;
+                        }
+                        if content.contains("deploy") {
+                            deployment_automation = true;
+                        }
+                        if content.contains("lint") || content.contains("clippy") {
+                            code_quality_checks = true;
+                        }
+                        if content.contains("security") || content.contains("audit") {
+                            security_scanning = true;
+                        }
+                        if content.contains("dependabot") || content.contains("renovate") {
+                            dependency_updates = true;
+                        }
+                        if content.contains("release") {
+                            release_automation = true;
+                        }
+                    }
+                }
+            }
+        }
+        
+        // Check for other CI systems
+        if repo_path.join(".travis.yml").exists() {
+            has_ci = true;
+            ci_providers.push("Travis CI".to_string());
+        }
+        if repo_path.join(".circleci").exists() {
+            has_ci = true;
+            ci_providers.push("CircleCI".to_string());
+        }
+        if repo_path.join("Jenkinsfile").exists() {
+            has_ci = true;
+            ci_providers.push("Jenkins".to_string());
+        }
+        if repo_path.join(".gitlab-ci.yml").exists() {
+            has_ci = true;
+            ci_providers.push("GitLab CI".to_string());
+        }
+        
+        Some(CiCdMetrics {
+            has_ci,
+            ci_providers,
+            workflow_files,
+            build_status: "unknown".to_string(),
+            test_automation,
+            deployment_automation,
+            code_quality_checks,
+            security_scanning,
+            dependency_updates,
+            release_automation,
+        })
+    }
+
+    /// Collects documentation metrics
+    async fn collect_documentation_metrics(repo_path: &Path) -> Option<DocumentationMetrics> {
+        let docs_dir = repo_path.join("docs");
+        let has_docs_folder = docs_dir.exists();
+        
+        let mut docs_files_count = 0u32;
+        if has_docs_folder {
+            for entry in WalkDir::new(&docs_dir).into_iter().filter_map(|e| e.ok()) {
+                if entry.file_type().is_file() {
+                    let path = entry.path();
+                    if let Some(ext) = path.extension() {
+                        if ["md", "rst", "txt", "adoc"].contains(&ext.to_str().unwrap_or("")) {
+                            docs_files_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        
+        let api_docs_generated = repo_path.join("target/doc").exists() ||
+                                 repo_path.join("docs/api").exists() ||
+                                 repo_path.join("build/docs").exists();
+        
+        let changelog_exists = repo_path.join("CHANGELOG.md").exists() ||
+                               repo_path.join("CHANGELOG").exists() ||
+                               repo_path.join("HISTORY.md").exists();
+        
+        let contributing_guide = repo_path.join("CONTRIBUTING.md").exists() ||
+                                 repo_path.join("CONTRIBUTING").exists();
+        
+        let code_of_conduct = repo_path.join("CODE_OF_CONDUCT.md").exists();
+        
+        let issue_templates = repo_path.join(".github/ISSUE_TEMPLATE").exists();
+        let pr_templates = repo_path.join(".github/PULL_REQUEST_TEMPLATE.md").exists() ||
+                           repo_path.join(".github/pull_request_template.md").exists();
+        
+        Some(DocumentationMetrics {
+            has_docs_folder,
+            docs_files_count,
+            api_docs_generated,
+            changelog_exists,
+            contributing_guide,
+            code_of_conduct,
+            issue_templates,
+            pr_templates,
+            wiki_pages: 0, // Cannot detect from local clone
+        })
+    }
+
+    /// Collects security metrics
+    async fn collect_security_metrics(repo_path: &Path) -> Option<SecurityMetrics> {
+        let security_policy = repo_path.join("SECURITY.md").exists();
+        let vulnerability_disclosure = security_policy || repo_path.join(".github/SECURITY.md").exists();
+        
+        let dependency_scanning = repo_path.join(".github/dependabot.yml").exists() ||
+                                  repo_path.join(".github/renovate.json").exists();
+        
+        let secrets_scanning = false; // Cannot detect from local scan
+        
+        Some(SecurityMetrics {
+            security_policy,
+            vulnerability_disclosure,
+            dependency_scanning,
+            secrets_scanning,
+            signed_commits_ratio: 0.0, // Would need git history analysis
+            security_advisories: 0,     // Would need GitHub API
+            cve_references: 0,          // Would need deeper analysis
+            license_compatibility: repo_path.join("LICENSE").exists() || repo_path.join("LICENSE.md").exists(),
+        })
+    }
+
+    /// Collects dependency metrics
+    async fn collect_dependency_metrics(repo_path: &Path) -> Option<DependencyMetrics> {
+        let mut total_dependencies = 0u32;
+        let mut direct_dependencies = 0u32;
+        let mut dev_dependencies = 0u32;
+        let mut package_managers = Vec::new();
+        let mut lock_files_present = false;
+        
+        // Rust - Cargo.toml
+        if let Ok(content) = std::fs::read_to_string(repo_path.join("Cargo.toml")) {
+            package_managers.push("Cargo".to_string());
+            if let Ok(toml_value) = content.parse::<TomlValue>() {
+                if let Some(deps) = toml_value.get("dependencies").and_then(|v| v.as_table()) {
+                    direct_dependencies += deps.len() as u32;
+                }
+                if let Some(dev_deps) = toml_value.get("dev-dependencies").and_then(|v| v.as_table()) {
+                    dev_dependencies += dev_deps.len() as u32;
+                }
+            }
+            if repo_path.join("Cargo.lock").exists() {
+                lock_files_present = true;
+            }
+        }
+        
+        // JavaScript/Node - package.json
+        if let Ok(content) = std::fs::read_to_string(repo_path.join("package.json")) {
+            package_managers.push("npm".to_string());
+            if let Ok(json_value) = serde_json::from_str::<JsonValue>(&content) {
+                if let Some(deps) = json_value.get("dependencies").and_then(|v| v.as_object()) {
+                    direct_dependencies += deps.len() as u32;
+                }
+                if let Some(dev_deps) = json_value.get("devDependencies").and_then(|v| v.as_object()) {
+                    dev_dependencies += dev_deps.len() as u32;
+                }
+            }
+            if repo_path.join("package-lock.json").exists() || repo_path.join("yarn.lock").exists() {
+                lock_files_present = true;
+            }
+        }
+        
+        // Python - requirements.txt or pyproject.toml
+        if repo_path.join("requirements.txt").exists() {
+            package_managers.push("pip".to_string());
+            if let Ok(content) = std::fs::read_to_string(repo_path.join("requirements.txt")) {
+                direct_dependencies += content.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count() as u32;
+            }
+        }
+        if repo_path.join("Pipfile").exists() || repo_path.join("poetry.lock").exists() {
+            lock_files_present = true;
+        }
+        
+        // Go - go.mod
+        if repo_path.join("go.mod").exists() {
+            package_managers.push("Go modules".to_string());
+            if let Ok(content) = std::fs::read_to_string(repo_path.join("go.mod")) {
+                direct_dependencies += content.lines().filter(|l| l.trim().starts_with("require")).count() as u32;
+            }
+            if repo_path.join("go.sum").exists() {
+                lock_files_present = true;
+            }
+        }
+        
+        total_dependencies = direct_dependencies + dev_dependencies;
+        
+        Some(DependencyMetrics {
+            total_dependencies,
+            direct_dependencies,
+            dev_dependencies,
+            outdated_dependencies: 0, // Would need version checking
+            vulnerable_dependencies: 0, // Would need security audit
+            dependency_freshness_score: 0.5, // Default
+            package_managers,
+            lock_files_present,
+        })
+    }
+
+    /// Collects structure metrics
+    async fn collect_structure_metrics(repo_path: &Path) -> Option<StructureMetrics> {
+        let mut root_files = Vec::new();
+        
+        if let Ok(entries) = std::fs::read_dir(repo_path) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    if let Some(name) = entry.file_name().to_str() {
+                        root_files.push(name.to_string());
+                    }
+                }
+            }
+        }
+        
+        let has_src = repo_path.join("src").exists();
+        let has_lib = repo_path.join("lib").exists();
+        let has_tests = repo_path.join("tests").exists() || repo_path.join("test").exists();
+        let has_docs = repo_path.join("docs").exists();
+        let has_examples = repo_path.join("examples").exists();
+        let has_bin = repo_path.join("bin").exists();
+        
+        let follows_conventions = has_src || has_lib;
+        let modular_structure = (has_src || has_lib) && has_tests;
+        let separation_of_concerns = has_src && has_tests && has_docs;
+        let configuration_externalized = root_files.iter().any(|f| {
+            f.ends_with(".toml") || f.ends_with(".yaml") || f.ends_with(".yml") || 
+            f.ends_with(".json") || f == ".env.example"
+        });
+        
+        let directory_structure_score = calculate_structure_score(
+            has_src, has_lib, has_tests, has_docs, has_examples, has_bin
+        );
+        
+        Some(StructureMetrics {
+            root_files,
+            directory_structure_score,
+            follows_conventions,
+            modular_structure,
+            separation_of_concerns,
+            configuration_externalized,
+        })
+    }
+}
+
+/// Helper function to check if entry is hidden
+fn is_hidden(entry: &walkdir::DirEntry) -> bool {
+    entry.file_name()
+        .to_str()
+        .map(|s| s.starts_with('.'))
+        .unwrap_or(false)
+}
+
+/// Helper function to check if entry is .git directory
+fn is_git_dir(entry: &walkdir::DirEntry) -> bool {
+    entry.file_name().to_str() == Some(".git")
+}
+
+/// Helper function to check if entry is vendor/node_modules
+fn is_vendor_dir(entry: &walkdir::DirEntry) -> bool {
+    let name = entry.file_name().to_str().unwrap_or("");
+    name == "node_modules" || name == "vendor" || name == "target"
+}
+
+/// Calculate structure quality score
+fn calculate_structure_score(
+    has_src: bool,
+    has_lib: bool,
+    has_tests: bool,
+    has_docs: bool,
+    has_examples: bool,
+    has_bin: bool,
+) -> f32 {
+    let mut score = 0.0;
+    
+    if has_src || has_lib {
+        score += 0.3;
+    }
+    if has_tests {
+        score += 0.25;
+    }
+    if has_docs {
+        score += 0.2;
+    }
+    if has_examples {
+        score += 0.1;
+    }
+    if has_bin {
+        score += 0.05;
+    }
+    if (has_src || has_lib) && has_tests {
+        score += 0.1;
+    }
+    
+    score.min(1.0)
 }

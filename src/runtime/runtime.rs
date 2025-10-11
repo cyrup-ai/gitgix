@@ -4,7 +4,7 @@
 //! trait using the gix (Gitoxide) library. All Git operations are executed inside
 //! lightweight Tokio tasks with proper async handling.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use chrono::{DateTime, Utc};

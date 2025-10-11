@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 
-use crate::async_task::AsyncStream;
+use crate::runtime::AsyncStream;
 use crate::{CommitInfo, GitError, GitResult, RepoHandle, Signature};
 
 /// Options for `log` operation with builder pattern.

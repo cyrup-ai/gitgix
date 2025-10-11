@@ -1,6 +1,6 @@
 //! GitHub Pull Request reviews listing operation.
 
-use crate::async_task::{AsyncStream, EmitterBuilder};
+use crate::runtime::{AsyncStream, EmitterBuilder};
 use crate::github::error::GitHubError;
 use octocrab::models::pulls::Review;
 use octocrab::Page;

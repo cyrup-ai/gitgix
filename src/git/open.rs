@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 
 /// Open an existing repository at the given path.

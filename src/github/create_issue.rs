@@ -1,6 +1,6 @@
 //! GitHub Issue creation operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
 use octocrab::models::issues::Issue;
 use std::sync::Arc;

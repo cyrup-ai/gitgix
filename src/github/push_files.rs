@@ -1,8 +1,8 @@
 //! GitHub Multiple files push operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::repos::{Commit, Reference};
+use octocrab::models::repos::Commit;
 use std::collections::HashMap;
 use std::sync::Arc;
 

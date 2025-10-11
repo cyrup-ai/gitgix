@@ -7,7 +7,6 @@ pub mod branch;
 pub mod checkout;
 pub mod clone;
 pub mod commit;
-pub mod common;
 pub mod fetch;
 pub mod log;
 pub mod merge;

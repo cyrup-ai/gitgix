@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 
 /// Options for `add` operation with builder pattern.

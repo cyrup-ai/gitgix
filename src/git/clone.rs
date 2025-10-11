@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use gix::progress::Discard;
 use gix::remote;
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 
 /// Options for `clone` operation with builder pattern.

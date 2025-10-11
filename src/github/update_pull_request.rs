@@ -1,6 +1,6 @@
 //! GitHub Pull Request update operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
 use octocrab::models::pulls::{PullRequest, ReviewState};
 use std::sync::Arc;

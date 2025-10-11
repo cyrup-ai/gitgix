@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use gix::bstr::ByteSlice;
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 
 /// Options for `checkout` operation with builder pattern.

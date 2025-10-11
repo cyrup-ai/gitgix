@@ -1,51 +1,38 @@
-# TODO: Fix All Errors and Warnings
+# TODO: Fix All Cargo Check Errors and Warnings
 
-## Status: ✅ COMPLETED
+## ERRORS (19)
 
-Total Errors: 0
-Total Warnings: 0
+1. [ ] **tokio_stream dependency missing** - src/github/search_repositories.rs:32 - need to add tokio-stream to Cargo.toml
+2. [ ] **RepositorySearchResult not in octocrab::models** - src/github/search_repositories.rs:22 - find correct type in octocrab source
+3. [ ] **search_repositories function not exported** - src/github/mod.rs:66 - verify module exports
+4. [ ] **GitGixService not found** - src/runtime/runtime.rs:18 - remove or fix import
+5. [ ] **gix::date::Relative not found** - src/runtime/runtime.rs:109 - check gix API changes
+6. [ ] **ReviewComment not in octocrab::params::pulls** - src/github/create_pull_request_review.rs:17 - find correct location
+7. [ ] **Reference type not found** - src/github/push_files.rs:22 - use correct import
+8. [ ] **PrepareClone not in gix::clone** - src/runtime/runtime.rs:93 - check gix API changes
+9. [ ] **PrepareClone not in gix::clone** - src/runtime/runtime.rs:95 - check gix API changes  
+10. [ ] **gix::date::Sign not found** - src/runtime/runtime.rs:108 - check gix API changes
+11. [ ] **gix::branch not found** - src/runtime/runtime.rs:322 - check gix API changes
+12. [ ] **IssueState is private** - src/github/list_issues.rs:5 - import from octocrab::models::IssueState
+13. [ ] **IssueState is private** - src/github/update_issue.rs:5 - import from octocrab::models::IssueState
+14. [ ] **Repository is private** - src/github/create_repository.rs:5 - import from octocrab::models::Repository
+15. [ ] **Repository is private** - src/github/fork_repository.rs:5 - import from octocrab::models::Repository
+16. [ ] **Conflicting Display trait for SearchError** - src/github/search_repositories.rs:77,110 - remove manual impl or derive
+17. [ ] **is_hidden function not found** - src/github/search_repositories.rs:1100 - implement or import
+18. [ ] **is_git_dir function not found** - src/github/search_repositories.rs:1100 - implement or import
+19. [ ] **is_vendor_dir function not found** - src/github/search_repositories.rs:1100 - implement or import
 
-## COMPLETED FIXES
+## WARNINGS (9)
 
-### Clippy Warning
+20. [ ] **unused import Ref** - src/github/push_files.rs:5 - remove or use
+21. [ ] **unused import fs::Metadata** - src/github/search_repositories.rs:9 - remove or use
+22. [ ] **unused import self** - src/github/search_repositories.rs:29 - remove or use
+23. [ ] **unused import JsonValue** - src/github/search_repositories.rs:35 - remove or use
+24. [ ] **unused import YamlValue** - src/github/search_repositories.rs:36 - remove or use
+25. [ ] **unused import TomlValue** - src/github/search_repositories.rs:37 - remove or use
+26. [ ] **unused import remote** - src/github/search_repositories.rs:42 - remove or use
+27. [ ] **unused import GixRepository** - src/github/search_repositories.rs:43 - remove or use
+28. [ ] **unused imports AsyncStream and AsyncTask** - src/github/search_repositories.rs:46 - remove or use
+29. [ ] **unused import Path** - src/runtime/runtime.rs:7 - remove or use
 
-- [✅] clippy::arc_with_non_send_sync in src/lib.rs - Changed RepoHandle to directly wrap gix::Repository instead of Arc<Repository>. This matches the actual usage pattern where RepoHandle is moved into tasks (Send) rather than shared (Sync).
-- [✅] QA Rating: 9/10 - The fix is architecturally correct and eliminates the clippy warning by matching the ownership model to actual usage. Removed Arc<Repository> and wrapped Repository directly, which is appropriate since RepoHandle is moved into tasks (not shared). The raw() method now returns &Repository with zero cost. Minor deduction: Clone implementation now clones the entire Repository (including internal RefCell buffers) rather than just incrementing Arc refcount, which has slightly higher cost. However, this aligns with gix's intended usage pattern and the code doesn't appear to clone RepoHandle frequently. Documentation was updated to accurately reflect the new design. Tests pass.
-
-### examples/test_api.rs
-
-- [✅] E0277: FullNameRef Display formatting at line 38 - Changed `{}` to `{:?}`
-- [✅] E0599: config.user() method at line 44 - Replaced with `config.string("user.name")`
-- [✅] E0609: object.id field access at line 75 - Removed `.id`, object IS the id
-- [✅] E0599: object.into_commit() method at line 78 - Used `object.object()?.try_into_commit()?`
-- [✅] E0308: spec.single() Option/Result mismatch at lines 99-100 - Changed to match Option pattern
-- [✅] E0308: repo.refs.transaction() at lines 117,133 - Removed match, transaction() returns Transaction directly
-- [✅] E0599: RefLog::AndRefLogId at line 122 - Changed to `RefLog::AndReference`
-- [✅] E0599: Target::Peeled at line 130 - Changed to `Target::Object`
-- [✅] E0277: gix::Time to DateTime conversion at line 193 - Manual conversion using `from_timestamp`
-- [✅] Warning: unused variable prepare at line 152 - Prefixed with underscore: `_prepare`
-- [✅] Warnings: unused functions (test_references, test_clone_api, test_index_operations, test_time_conversion) - Added `#[allow(dead_code)]` attributes
-
-### src/open.rs (tests)
-
-- [✅] E0599: repo.raw().unwrap() at line 269 - Removed `.unwrap()`, raw() returns &Repository directly
-- [✅] E0599: repo.raw().unwrap() at line 289 - Removed `.unwrap()`, raw() returns &Repository directly
-
-## Verification
-
-```bash
-cargo check --all-targets --all-features
-cargo clippy --all-targets --all-features -- -D warnings  
-cargo test --lib
-```
-
-Result: ✅ 0 errors, 0 warnings, all tests pass (55 passed)
-
-## Research Sources
-
-All fixes were based on reading actual gix 0.73 source code from ./tmp/gitoxide:
-- gix/src/id.rs (Id type API)
-- gix/src/object/commit.rs (Commit methods)
-- gix/src/revision/spec/mod.rs (single() returns Option)
-- gix/src/repository/reference.rs (RefLog, Target enums)
-- gix/src/config/snapshot/access.rs (Snapshot methods)
+## Total: 19 Errors + 9 Warnings = 28 Items

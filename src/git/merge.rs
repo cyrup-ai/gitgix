@@ -3,7 +3,7 @@
 //! This module provides the `MergeOpts` builder pattern and merge operation
 //! implementation for the GitGix service.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{CommitId, GitError, GitResult, RepoHandle};
 
 /// Outcome of a merge operation.

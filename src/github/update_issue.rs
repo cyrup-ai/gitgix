@@ -1,8 +1,9 @@
 //! GitHub Issue update operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::issues::{Issue, IssueState};
+use octocrab::models::issues::Issue;
+use octocrab::models::IssueState;
 use std::sync::Arc;
 
 /// Update an existing issue.

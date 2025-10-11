@@ -1,8 +1,8 @@
 //! GitHub Repository forking operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::repos::Repository;
+use octocrab::models::Repository;
 use std::sync::Arc;
 
 /// Fork a repository.

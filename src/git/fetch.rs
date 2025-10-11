@@ -10,7 +10,7 @@ use gix::bstr::ByteSlice;
 use gix::progress::Discard;
 use gix::remote::ref_map;
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 
 /// Options for `fetch` operation with builder pattern.
