@@ -59,9 +59,9 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
         let CloneOpts {
             url,
             destination,
-            shallow,
-            branch,
-            bare,
+            shallow: _,
+            branch: _,
+            bare: _,
         } = opts;
 
         // Check if destination exists
@@ -89,8 +89,7 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
             .main_worktree(Discard, &AtomicBool::new(false))
             .map_err(|e| GitError::Gix(Box::new(e)))?;
 
-        let git_dir = repo.git_dir().to_path_buf();
-        Ok(RepoHandle::from_path(git_dir))
+        Ok(RepoHandle::new(repo))
     })
 }
 

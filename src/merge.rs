@@ -67,11 +67,9 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             commit: _,
         } = opts;
 
-        let gix_repo = repo.raw()?;
-
         // Resolve the target reference
         use gix::bstr::ByteSlice;
-        let parsed = gix_repo.rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
+        let parsed = repo.raw().rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid merge target '{}': {}", theirs, e))
         })?;
 
@@ -80,13 +78,12 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             .ok_or_else(|| GitError::InvalidInput(format!("Ambiguous merge target: {}", theirs)))?;
 
         // Get current HEAD commit
-        let mut head_ref = gix_repo.head().map_err(|e| GitError::Gix(e.into()))?;
+        let mut head_ref = repo.raw().head().map_err(|e| GitError::Gix(e.into()))?;
 
         let our_commit_id = head_ref
             .peel_to_commit_in_place()
             .map_err(|e| GitError::Gix(e.into()))?
-            .id
-            .detach();
+            .id;
 
         // Check if already up to date
         if our_commit_id == their_commit_id {
@@ -94,12 +91,13 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
         }
 
         // Check if their commit is an ancestor of ours (already merged)
-        let our_commit = gix_repo
+        // Note: Simplified implementation - proper merge base checking would be needed
+        let _our_commit = repo.raw()
             .find_object(our_commit_id)
             .map_err(|e| GitError::Gix(e.into()))?
             .into_commit();
 
-        let their_commit = gix_repo
+        let _their_commit = repo.raw()
             .find_object(their_commit_id)
             .map_err(|e| GitError::Gix(e.into()))?
             .into_commit();
@@ -136,9 +134,7 @@ fn is_ancestor(_repo: &RepoHandle, ancestor: CommitId, descendant: CommitId) -> 
 
 /// Perform a fast-forward merge by updating HEAD to the target commit.
 fn fast_forward_merge(repo: &RepoHandle, target_commit: CommitId) -> GitResult<()> {
-    let gix_repo = repo.raw()?;
-    
-    gix_repo.reference(
+    repo.raw().reference(
         "HEAD",
         target_commit,
         gix::refs::transaction::PreviousValue::Any,
@@ -162,8 +158,7 @@ fn create_merge_commit(
     // 4. Create a commit with both parents
 
     // Simplified implementation: create a merge commit with their tree
-    let gix_repo = repo.raw()?;
-    let their_commit_obj = gix_repo
+    let their_commit_obj = repo.raw()
         .find_object(their_commit)
         .map_err(|e| GitError::Gix(e.into()))?
         .try_into_commit()
@@ -178,7 +173,7 @@ fn create_merge_commit(
     let message = format!("Merge '{}'", their_name);
 
     // Create the merge commit - commit() updates HEAD automatically
-    let merge_commit_id = gix_repo
+    let merge_commit_id = repo.raw()
         .commit(
             "HEAD",
             &message,

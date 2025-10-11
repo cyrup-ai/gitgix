@@ -56,6 +56,8 @@ impl BranchOpts {
 
 /// Execute branch operation with the given options.
 pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
+    let gix_repo = repo.clone_inner();
+    
     AsyncTask::spawn(move || {
         let BranchOpts {
             name,
@@ -75,7 +77,6 @@ pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
         // Resolve start point (default to HEAD if not specified)
         let start_point = start_point.unwrap_or_else(|| "HEAD".to_string());
 
-        let gix_repo = repo.raw()?;
         use gix::bstr::ByteSlice;
         let parsed = gix_repo.rev_parse(start_point.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid start point '{}': {}", start_point, e))

@@ -91,7 +91,7 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
                 return;
             }
         };
-        let mut rev_walk = match gix_repo.rev_walk([head_id.detach()]).all() {
+        let rev_walk = match gix_repo.rev_walk([head_id.detach()]).all() {
             Ok(walker) => walker,
             Err(e) => {
                 let _ = tx.send(Err(GitError::Gix(e.into())));
@@ -111,13 +111,19 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
             }
 
             match commit_result {
-                Ok(commit_id) => {
+                Ok(info) => {
                     match gix_repo
-                        .find_object(commit_id)
+                        .find_object(info.id)
                         .and_then(|obj| Ok(obj.into_commit()))
                     {
                         Ok(commit) => {
-                            let commit_time = DateTime::<Utc>::from(commit.time());
+                            let commit_time = match commit.time() {
+                                Ok(time) => {
+                                    use chrono::TimeZone;
+                                    Utc.timestamp_opt(time.seconds, 0).single().unwrap_or_else(Utc::now)
+                                }
+                                Err(_) => continue,
+                            };
 
                             // Apply time filters
                             if let Some(since_time) = since {
@@ -132,19 +138,29 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
                                 }
                             }
 
-                            let info = CommitInfo {
-                                id: commit_id,
-                                author: Signature::from(commit.author()),
+                            let author_sig = match commit.author() {
+                                Ok(sig) => sig,
+                                Err(_) => continue,
+                            };
+
+                            let author_owned = match author_sig.to_owned() {
+                                Ok(sig) => sig,
+                                Err(_) => continue,
+                            };
+
+                            use gix::bstr::ByteSlice;
+                            let commit_info = CommitInfo {
+                                id: info.id,
+                                author: Signature::from(author_owned),
                                 summary: commit
                                     .message()
-                                    .and_then(|msg| msg.summary())
-                                    .unwrap_or("".into())
-                                    .to_string(),
+                                    .map(|msg| msg.summary().as_bstr().to_string())
+                                    .unwrap_or_default(),
                                 time: commit_time,
                             };
 
                             // Send to stream - if receiver dropped, stop
-                            if tx.send(Ok(info)).is_err() {
+                            if tx.send(Ok(commit_info)).is_err() {
                                 break;
                             }
                             count += 1;

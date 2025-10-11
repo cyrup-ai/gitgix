@@ -119,6 +119,7 @@ impl<T> Stream for AsyncStream<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt;
 
     #[tokio::test]
     async fn test_async_task_spawn() {

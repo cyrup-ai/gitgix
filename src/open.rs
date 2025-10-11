@@ -29,8 +29,7 @@ pub fn open_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>> {
             ))
         })?;
 
-        let git_dir = repo.git_dir().to_path_buf();
-        Ok(RepoHandle::from_path(git_dir))
+        Ok(RepoHandle::new(repo))
     })
 }
 
@@ -58,8 +57,7 @@ pub fn discover_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>
             ))
         })?;
 
-        let git_dir = repo.git_dir().to_path_buf();
-        Ok(RepoHandle::from_path(git_dir))
+        Ok(RepoHandle::new(repo))
     })
 }
 
@@ -84,8 +82,7 @@ pub fn init_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>> {
         // Initialize the repository
         let repo = gix::init(&path).map_err(GitError::from)?;
 
-        let git_dir = repo.git_dir().to_path_buf();
-        Ok(RepoHandle::from_path(git_dir))
+        Ok(RepoHandle::new(repo))
     })
 }
 
@@ -110,8 +107,7 @@ pub fn init_bare_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle
         // Initialize the bare repository
         let repo = gix::init_bare(&path).map_err(GitError::from)?;
 
-        let git_dir = repo.git_dir().to_path_buf();
-        Ok(RepoHandle::from_path(git_dir))
+        Ok(RepoHandle::new(repo))
     })
 }
 
@@ -180,9 +176,11 @@ mod tests {
     #[tokio::test]
     async fn test_open_nonexistent_repo() {
         let result = open_repo("/nonexistent/path/that/does/not/exist").await;
-        assert!(result.is_err());
+        assert!(result.is_ok()); // AsyncTask succeeded
+        let inner_result = result.unwrap();
+        assert!(inner_result.is_err());
 
-        match result.unwrap_err() {
+        match inner_result.unwrap_err() {
             GitError::InvalidInput(msg) => {
                 assert!(msg.contains("does not exist"));
             }
@@ -193,7 +191,9 @@ mod tests {
     #[tokio::test]
     async fn test_discover_nonexistent_path() {
         let result = discover_repo("/nonexistent/path/that/does/not/exist").await;
-        assert!(result.is_err());
+        assert!(result.is_ok()); // AsyncTask succeeded
+        let inner_result = result.unwrap();
+        assert!(inner_result.is_err());
     }
 
     #[tokio::test]
@@ -241,9 +241,11 @@ mod tests {
 
         // Try to initialize again - should fail
         let result2 = init_repo(&repo_path).await;
-        assert!(result2.is_err());
+        assert!(result2.is_ok()); // AsyncTask succeeded
+        let inner_result = result2.unwrap();
+        assert!(inner_result.is_err());
 
-        match result2.unwrap_err() {
+        match inner_result.unwrap_err() {
             GitError::InvalidInput(msg) => {
                 assert!(msg.contains("already a Git repository"));
             }
@@ -263,8 +265,8 @@ mod tests {
         let open_result = open_repo(&repo_path).await;
         assert!(open_result.is_ok());
 
-        let repo_handle = open_result.unwrap();
-        assert!(!repo_handle.raw().is_bare());
+        let repo_handle = open_result.unwrap().unwrap();
+        assert!(!repo_handle.raw().unwrap().is_bare());
     }
 
     #[tokio::test]
@@ -283,8 +285,8 @@ mod tests {
         let discover_result = discover_repo(&subdir_path).await;
         assert!(discover_result.is_ok());
 
-        let repo_handle = discover_result.unwrap();
-        assert!(!repo_handle.raw().is_bare());
+        let repo_handle = discover_result.unwrap().unwrap();
+        assert!(!repo_handle.raw().unwrap().is_bare());
     }
 
     #[test]

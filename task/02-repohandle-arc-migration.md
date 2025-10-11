@@ -8,7 +8,9 @@ The current implementation reopens the repository on every `raw()` call, causing
 
 ## Current Problem Analysis
 
-### Existing Implementation ([src/lib.rs:111-220](../src/lib.rs#L111-L220))
+### Existing Implementation
+
+**Current code in [src/lib.rs:111-229](../src/lib.rs#L111-L229):**
 
 ```rust
 // CURRENT: PathBuf-based with lazy opening
@@ -18,9 +20,27 @@ pub struct RepoHandle {
 }
 
 impl RepoHandle {
-    pub fn raw(&self) -> Result<gix::Repository, GitError> {
-        gix::open(&self.path)  // ❌ Disk I/O EVERY time!
+    /// Create from an existing `gix::Repository`.
+    #[inline]
+    pub fn new(inner: gix::Repository) -> Self {
+        Self {
+            path: inner.git_dir().to_path_buf(),  // ❌ Discards open repo!
+        }
     }
+
+    /// Create from a repository path.
+    #[inline]
+    pub fn from_path<P: Into<PathBuf>>(path: P) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Access the underlying `gix::Repository`.
+    #[inline]
+    pub fn raw(&self) -> Result<gix::Repository, GitError> {
+        gix::open(&self.path).map_err(GitError::from)  // ❌ Disk I/O EVERY time!
+    }
+
+    // ... plus 8 helper methods that will be removed
 }
 ```
 
@@ -31,12 +51,13 @@ impl RepoHandle {
 
 ### How gix::Repository Actually Works
 
-Based on research in [./tmp/gitoxide/gix/src/repository/impls.rs](./tmp/gitoxide/gix/src/repository/impls.rs) and [./tmp/gitoxide/gix/src/types.rs](./tmp/gitoxide/gix/src/types.rs):
+Based on verified research in gitoxide source code:
 
 **Key Discovery #1: `gix::Repository` implements `Clone`**
 
+From [./tmp/gitoxide/gix/src/repository/impls.rs:6-26](../tmp/gitoxide/gix/src/repository/impls.rs):
+
 ```rust
-// From gitoxide source: gix/src/repository/impls.rs:6-28
 impl Clone for crate::Repository {
     fn clone(&self) -> Self {
         let mut new = crate::Repository::from_refs_and_objects(
@@ -45,8 +66,18 @@ impl Clone for crate::Repository {
             self.work_tree.clone(),   // Cheap PathBuf clone
             self.common_dir.clone(),
             self.config.clone(),      // Shared config cache
-            // ... other shared resources
+            self.options.clone(),
+            #[cfg(feature = "index")]
+            self.index.clone(),
+            self.shallow_commits.clone(),
+            #[cfg(feature = "attributes")]
+            self.modules.clone(),
         );
+
+        if self.bufs.is_none() {
+            new.bufs.take();
+        }
+
         new
     }
 }
@@ -54,8 +85,9 @@ impl Clone for crate::Repository {
 
 **Key Discovery #2: Internal Structure Uses Shared Resources**
 
+From [./tmp/gitoxide/gix/src/types.rs:159-181](../tmp/gitoxide/gix/src/types.rs):
+
 ```rust
-// From gitoxide source: gix/src/types.rs:159-181
 pub struct Repository {
     pub refs: crate::RefStore,       // Already shared ownership!
     pub objects: crate::OdbHandle,   // Already shared ownership!
@@ -63,6 +95,7 @@ pub struct Repository {
     pub(crate) config: crate::config::Cache,  // Shared
     // Thread-local buffer pool
     pub(crate) bufs: Option<RefCell<Vec<Vec<u8>>>>,
+    // ... other fields
 }
 ```
 
@@ -71,7 +104,7 @@ pub struct Repository {
 **Key Discovery #3: Thread Safety**
 
 - `Repository` is `Send` (can be moved across threads)
-- `Repository` is NOT `Sync` (cannot be shared across threads)
+- `Repository` is NOT `Sync` (cannot be shared across threads directly)
 - For `Sync`, convert to `ThreadSafeRepository` via `.into_sync()`
 
 For our use case (single-threaded async with `spawn_blocking`), `Arc<gix::Repository>` provides:
@@ -81,18 +114,18 @@ For our use case (single-threaded async with `spawn_blocking`), `Arc<gix::Reposi
 
 ## Required Implementation Changes
 
-### 1. Rewrite RepoHandle in [src/lib.rs:111-220](../src/lib.rs#L111-L220)
+### Phase 1: Rewrite RepoHandle Core ([src/lib.rs:111-229](../src/lib.rs))
 
 **Remove Entirely:**
-- `from_path()` - no longer needed
-- `path()` - use `repo.raw().git_dir()` instead
-- `is_repository()` - validation happens at creation time
-- `is_bare()` - use `repo.raw().is_bare()` directly inline
-- `head_id()` - use `repo.raw().head_id()` directly
-- `remote_names()` - use `repo.raw().remote_names()` directly
-- `parse_revision()` - use `repo.raw().rev_parse_single()` directly
-- `info()` - remove, or rebuild with direct calls
-- `config()` - use `repo.raw().config_snapshot()` directly
+- `from_path()` - no longer needed (line 131)
+- `path()` - use `repo.raw().git_dir()` instead (line 137)
+- `is_repository()` - validation happens at creation time (line 141)
+- `is_bare()` - use `repo.raw().is_bare()` directly inline (line 147)
+- `head_id()` - use `repo.raw().head_id()` directly (line 156)
+- `remote_names()` - use `repo.raw().remote_names()` directly (line 167)
+- `parse_revision()` - use `repo.raw().rev_parse_single()` directly (line 178)
+- `info()` - remove entirely (line 192)
+- `config()` - use `repo.raw().config_snapshot()` directly (line 203)
 
 **New Implementation:**
 
@@ -103,6 +136,16 @@ use std::sync::Arc;
 ///
 /// Wraps a single `gix::Repository` instance in `Arc` for zero-cost cloning.
 /// The underlying gix::Repository is opened once and reused for all operations.
+///
+/// # Performance
+///
+/// Cloning this handle is cheap (atomic reference count increment).
+/// Accessing the repository via `raw()` is zero-cost (direct reference).
+///
+/// # Thread Safety
+///
+/// The wrapped `gix::Repository` is `Send` but not `Sync`.
+/// For multi-threaded access, convert to `ThreadSafeRepository` first.
 #[derive(Debug, Clone)]
 pub struct RepoHandle {
     inner: Arc<gix::Repository>,
@@ -113,6 +156,14 @@ impl RepoHandle {
     ///
     /// The repository is wrapped in Arc for shared ownership.
     /// Cloning this RepoHandle is cheap (atomic reference count increment).
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// let repo = gix::open("/path/to/repo")?;
+    /// let handle = RepoHandle::new(repo);
+    /// let handle2 = handle.clone(); // Cheap!
+    /// ```
     #[inline]
     pub fn new(inner: gix::Repository) -> Self {
         Self {
@@ -124,6 +175,13 @@ impl RepoHandle {
     ///
     /// Returns a reference to the Arc'd repository. No Result needed
     /// because the repository is already open and validated.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// let head = handle.raw().head()?;
+    /// let config = handle.raw().config_snapshot();
+    /// ```
     #[inline]
     pub fn raw(&self) -> &gix::Repository {
         &self.inner
@@ -135,27 +193,12 @@ impl RepoHandle {
 
 1. `Arc::new(repo)` - wraps once at creation
 2. `Arc::clone()` via `#[derive(Clone)]` - cheap atomic increment
-3. `&self.inner` dereferences Arc to `&gix::Repository` - zero cost
+3. `&self.inner` dereferences Arc to `&gix::Repository` - zero cost via `Deref` trait
 4. No `Result` needed - repo is already open and valid
 
-### 2. Update Repository Creation Points
+### Phase 2: Update Repository Creation Points (5 files)
 
-#### [src/clone.rs:92-93](../src/clone.rs#L92-L93)
-
-**Current:**
-```rust
-let git_dir = repo.git_dir().to_path_buf();
-Ok(RepoHandle::from_path(git_dir))
-```
-
-**Change to:**
-```rust
-Ok(RepoHandle::new(repo))
-```
-
-The `gix::Repository` returned from clone is already fully initialized. Just wrap it directly.
-
-#### [src/open.rs:32-33](../src/open.rs#L32-L33)
+#### File 1: [src/clone.rs:92-93](../src/clone.rs#L92-L93)
 
 **Current:**
 ```rust
@@ -168,7 +211,9 @@ Ok(RepoHandle::from_path(git_dir))
 Ok(RepoHandle::new(repo))
 ```
 
-#### [src/open.rs:61-62](../src/open.rs#L61-L62) - `discover_repo`
+The `gix::Repository` returned from clone is already fully initialized. Just wrap it directly. Delete the `git_dir` line entirely.
+
+#### File 2: [src/open.rs:32-33](../src/open.rs#L32-L33) - `open_repo`
 
 **Current:**
 ```rust
@@ -181,7 +226,7 @@ Ok(RepoHandle::from_path(git_dir))
 Ok(RepoHandle::new(repo))
 ```
 
-#### [src/open.rs:87-88](../src/open.rs#L87-L88) - `init_repo`
+#### File 3: [src/open.rs:61-62](../src/open.rs#L61-L62) - `discover_repo`
 
 **Current:**
 ```rust
@@ -194,7 +239,7 @@ Ok(RepoHandle::from_path(git_dir))
 Ok(RepoHandle::new(repo))
 ```
 
-#### [src/open.rs:113-114](../src/open.rs#L113-L114) - `init_bare_repo`
+#### File 4: [src/open.rs:87-88](../src/open.rs#L87-L88) - `init_repo`
 
 **Current:**
 ```rust
@@ -207,104 +252,166 @@ Ok(RepoHandle::from_path(git_dir))
 Ok(RepoHandle::new(repo))
 ```
 
-### 3. Update All Operation Modules to Remove Result Handling
-
-The pattern is mechanical: everywhere `repo.raw()?` appears, change to direct method chaining on `repo.raw()`.
-
-#### [src/add.rs:60](../src/add.rs#L60)
+#### File 5: [src/open.rs:113-114](../src/open.rs#L113-L114) - `init_bare_repo`
 
 **Current:**
 ```rust
+let git_dir = repo.git_dir().to_path_buf();
+Ok(RepoHandle::from_path(git_dir))
+```
+
+**Change to:**
+```rust
+Ok(RepoHandle::new(repo))
+```
+
+### Phase 3: Update Operation Modules (8 files)
+
+The pattern is mechanical: replace `let gix_repo = repo.raw()?;` with direct `repo.raw().method()` calls.
+
+#### File 6: [src/add.rs:60-63](../src/add.rs#L60-L63)
+
+**Current:**
+```rust
+// Open the repository once and reuse it
 let gix_repo = repo.raw()?;
-let mut index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
-```
 
-**Change to:**
-```rust
-let mut index = repo.raw().index().map_err(|e| GitError::Gix(e.into()))?;
-```
-
-#### [src/branch.rs:78-89](../src/branch.rs#L78-L89)
-
-**Current:**
-```rust
-let gix_repo = repo.raw()?;
-let parsed = gix_repo.rev_parse(&start_point).map_err(|e| {
-    GitError::InvalidInput(format!("Invalid start point '{}': {}", start_point, e))
-})?;
-// ... later ...
-let branch_exists = gix_repo.find_reference(&branch_ref).is_ok();
-// ... later ...
-let mut transaction = gix_repo.refs.transaction().map_err(|e| GitError::Gix(e.into()))?;
-```
-
-**Change to:**
-```rust
-let parsed = repo.raw().rev_parse(&start_point).map_err(|e| {
-    GitError::InvalidInput(format!("Invalid start point '{}': {}", start_point, e))
-})?;
-// ... later ...
-let branch_exists = repo.raw().find_reference(&branch_ref).is_ok();
-// ... later ...
-let mut transaction = repo.raw().refs.transaction().map_err(|e| GitError::Gix(e.into()))?;
-```
-
-#### [src/checkout.rs:42-52](../src/checkout.rs#L42-L52)
-
-**Current:**
-```rust
-let gix_repo = repo.raw()?;
-let parsed = gix_repo.rev_parse(&reference).map_err(|e| {
-    GitError::InvalidInput(format!("Invalid reference '{}': {}", reference, e))
-})?;
-// ... later ...
-let mut transaction = gix_repo.refs.transaction().map_err(|e| GitError::Gix(e.into()))?;
-```
-
-**Change to:**
-```rust
-let parsed = repo.raw().rev_parse(&reference).map_err(|e| {
-    GitError::InvalidInput(format!("Invalid reference '{}': {}", reference, e))
-})?;
-// ... later ...
-let mut transaction = repo.raw().refs.transaction().map_err(|e| GitError::Gix(e.into()))?;
-```
-
-#### [src/commit.rs:118-165](../src/commit.rs#L118-L165)
-
-**Current:**
-```rust
-let gix_repo = repo.raw()?;
+// Get the repository's index
 let index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
-// ... many more uses of gix_repo ...
 ```
 
-**Change to:** Remove the `gix_repo` variable entirely and use `repo.raw()` directly:
-
+**Change to:**
 ```rust
+// Get the repository's index
 let index = repo.raw().index().map_err(|e| GitError::Gix(e.into()))?;
-let head_commit = repo.raw().head().ok().and_then(|head| {
-    head.peel_to_commit_in_place(&repo.raw().objects)
-        .ok()
-        .map(|c| c.id)
-});
-// ... use repo.raw() everywhere ...
-let commit_id = repo.raw().commit(
-    &message,
-    tree_id,
-    parents.iter().copied(),
-    author_sig,
-    committer_sig,
-).map_err(|e| GitError::Gix(e.into()))?;
 ```
 
-#### [src/fetch.rs](../src/fetch.rs)
+Remove the `gix_repo` variable. All subsequent `gix_repo.method()` calls become `repo.raw().method()`.
 
-Apply the same pattern: replace `repo.raw()?` with direct `repo.raw()` calls.
-
-#### [src/log.rs:78-83](../src/log.rs#L78-L83)
+#### File 7: [src/branch.rs:78-82](../src/branch.rs#L78-L82)
 
 **Current:**
+```rust
+let gix_repo = repo.raw()?;
+use gix::bstr::ByteSlice;
+let parsed = gix_repo.rev_parse(start_point.as_bytes().as_bstr()).map_err(|e| {
+    GitError::InvalidInput(format!("Invalid start point '{}': {}", start_point, e))
+})?;
+```
+
+**Change to:**
+```rust
+use gix::bstr::ByteSlice;
+let parsed = repo.raw().rev_parse(start_point.as_bytes().as_bstr()).map_err(|e| {
+    GitError::InvalidInput(format!("Invalid start point '{}': {}", start_point, e))
+})?;
+```
+
+Continue pattern throughout the file: `gix_repo.find_reference()` → `repo.raw().find_reference()`, etc.
+
+#### File 8: [src/checkout.rs:42-46](../src/checkout.rs#L42-L46)
+
+**Current:**
+```rust
+let gix_repo = repo.raw()?;
+use gix::bstr::ByteSlice;
+let parsed = gix_repo.rev_parse(reference.as_bytes().as_bstr()).map_err(|e| {
+    GitError::InvalidInput(format!("Invalid reference '{}': {}", reference, e))
+})?;
+```
+
+**Change to:**
+```rust
+use gix::bstr::ByteSlice;
+let parsed = repo.raw().rev_parse(reference.as_bytes().as_bstr()).map_err(|e| {
+    GitError::InvalidInput(format!("Invalid reference '{}': {}", reference, e))
+})?;
+```
+
+#### File 9: [src/commit.rs:123-126](../src/commit.rs#L123-L126)
+
+**Current:**
+```rust
+let gix_repo = repo.raw()?;
+
+// Get the repository's index (unused in simplified implementation)
+let _index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
+```
+
+**Change to:**
+```rust
+// Get the repository's index (unused in simplified implementation)
+let _index = repo.raw().index().map_err(|e| GitError::Gix(e.into()))?;
+```
+
+Continue pattern throughout: `gix_repo.head_commit()` → `repo.raw().head_commit()`, etc.
+
+#### File 10: [src/fetch.rs:65-70](../src/fetch.rs#L65-L70)
+
+**Current:**
+```rust
+let gix_repo = repo.raw()?;
+use gix::bstr::ByteSlice;
+let remote_bstr = remote.as_bytes().as_bstr();
+let remote = gix_repo
+    .find_remote(remote_bstr)
+    .map_err(|e| GitError::InvalidInput(format!("Remote '{}' not found: {}", remote, e)))?;
+```
+
+**Change to:**
+```rust
+use gix::bstr::ByteSlice;
+let remote_bstr = remote.as_bytes().as_bstr();
+let remote = repo.raw()
+    .find_remote(remote_bstr)
+    .map_err(|e| GitError::InvalidInput(format!("Remote '{}' not found: {}", remote, e)))?;
+```
+
+#### File 11: [src/merge.rs:70-75](../src/merge.rs#L70-L75)
+
+**Current:**
+```rust
+let gix_repo = repo.raw()?;
+
+// Resolve the target reference
+use gix::bstr::ByteSlice;
+let parsed = gix_repo.rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
+    GitError::InvalidInput(format!("Invalid merge target '{}': {}", theirs, e))
+})?;
+```
+
+**Change to:**
+```rust
+// Resolve the target reference
+use gix::bstr::ByteSlice;
+let parsed = repo.raw().rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
+    GitError::InvalidInput(format!("Invalid merge target '{}': {}", theirs, e))
+})?;
+```
+
+**Additional instances in merge.rs:**
+- Line 139: `fast_forward_merge` function
+- Line 165: `three_way_merge` function
+
+Both follow the same pattern - remove `let gix_repo = repo.raw()?;` and use `repo.raw()` directly.
+
+#### File 12: [src/open.rs:145](../src/open.rs#L145) - `get_repository_info`
+
+**Current:**
+```rust
+Ok(RepositoryInfo {
+    path: path.to_path_buf(),
+    is_bare: repo.is_bare(),  // This is calling gix method, not RepoHandle
+    git_dir: repo.git_dir().to_path_buf(),
+    work_dir: repo.workdir().map(|p| p.to_path_buf()),
+})
+```
+
+**No change needed** - the `repo` variable here is `gix::Repository`, not `RepoHandle`.
+
+#### File 13: [src/log.rs](../src/log.rs#L78-L83)
+
+**Current implementation already correct:**
 ```rust
 let mut rev_walk = match repo.raw().rev_walk([repo.raw().head_id()]) {
     Ok(walker) => walker,
@@ -315,103 +422,88 @@ let mut rev_walk = match repo.raw().rev_walk([repo.raw().head_id()]) {
 };
 ```
 
-**Note:** This is already using `repo.raw()` directly without `?` - no change needed. The code was recently updated.
+**No change needed** - already using `repo.raw()` directly without storing in variable.
 
-Continue with `repo.raw().find_object()` calls - already correct.
+### Phase 4: Verify Compilation
 
-#### [src/merge.rs:71-186](../src/merge.rs#L71-L186)
+After all changes:
 
-**Current:** Multiple instances of `repo.raw()` being called:
-
-```rust
-let parsed = repo.raw().rev_parse(&theirs).map_err(|e| {
-    GitError::InvalidInput(format!("Invalid merge target '{}': {}", theirs, e))
-})?;
-// ... later ...
-let head_ref = repo.raw().head().map_err(|e| GitError::Gix(e.into()))?;
-// ... many more uses ...
+```bash
+cd /Volumes/samsung_t9/projects/y/gitgix
+cargo check
 ```
 
-**Change to:** These are already using direct `repo.raw()` calls without storing in a variable - verify they're all direct calls and not going through `?` first.
+Expected result: All files compile without errors. No warnings about unused Results.
 
-**Action:** Review merge.rs and ensure no `let gix_repo = repo.raw()?;` pattern exists.
+## Implementation Checklist
 
-### 4. Files with Complex Patterns to Review
+- [ ] **lib.rs**: Replace RepoHandle struct with Arc-based implementation
+  - [ ] Change struct to use `Arc<gix::Repository>`
+  - [ ] Update `new()` to wrap in Arc
+  - [ ] Change `raw()` to return `&gix::Repository`
+  - [ ] Remove all 9 helper methods
+  
+- [ ] **clone.rs**: Replace `from_path` with `new` (1 instance)
+  
+- [ ] **open.rs**: Replace `from_path` with `new` (4 instances)
+  - [ ] Line 33: `open_repo`
+  - [ ] Line 62: `discover_repo`
+  - [ ] Line 88: `init_repo`
+  - [ ] Line 114: `init_bare_repo`
+  
+- [ ] **add.rs**: Remove `let gix_repo = repo.raw()?` pattern (1 instance)
+  
+- [ ] **branch.rs**: Remove `let gix_repo = repo.raw()?` pattern (1 instance)
+  
+- [ ] **checkout.rs**: Remove `let gix_repo = repo.raw()?` pattern (1 instance)
+  
+- [ ] **commit.rs**: Remove `let gix_repo = repo.raw()?` pattern (1 instance)
+  
+- [ ] **fetch.rs**: Remove `let gix_repo = repo.raw()?` pattern (1 instance)
+  
+- [ ] **merge.rs**: Remove `let gix_repo = repo.raw()?` pattern (3 instances)
+  - [ ] Line 70: Main merge function
+  - [ ] Line 139: `fast_forward_merge` helper
+  - [ ] Line 165: `three_way_merge` helper
+  
+- [ ] **Verify**: Run `cargo check` to ensure compilation
 
-Some files (like `src/b.rs`, `src/c.rs`, `src/d.rs`) have extensive `repo.raw()` usage. Apply the same pattern:
+## Performance Comparison
 
-- If it's `let r = repo.raw()?; r.method()` → change to `repo.raw().method()?`
-- If it's already `repo.raw().method()` → no change needed
-
-### 5. Update Tests
-
-In [src/open.rs:267-268](../src/open.rs#L267-L268):
-
-**Current:**
-```rust
-let repo_handle = open_result.unwrap();
-assert!(!repo_handle.raw().is_bare());
-```
-
-**Change to:**
-```rust
-let repo_handle = open_result.unwrap();
-assert!(!repo_handle.raw().is_bare());
-```
-
-Actually, this is already correct! `repo.raw()` returns `&gix::Repository`, and we can call `.is_bare()` on it directly.
-
-**Review all tests** to ensure they use the new pattern.
-
-## Implementation Strategy
-
-### Phase 1: Update Core RepoHandle (lib.rs)
-
-1. Replace the struct definition with Arc-wrapped version
-2. Remove all PathBuf-based methods (`from_path`, `path`, `is_repository`, etc.)
-3. Update `new()` to wrap in Arc
-4. Change `raw()` to return `&gix::Repository` instead of `Result`
-
-### Phase 2: Update Repository Creation (clone.rs, open.rs)
-
-1. Find all `RepoHandle::from_path(git_dir)` calls
-2. Replace with `RepoHandle::new(repo)` using the gix::Repository directly
-3. Remove the intermediate `git_dir.to_path_buf()` lines
-
-### Phase 3: Update Operation Modules (add.rs, branch.rs, commit.rs, etc.)
-
-For each file:
-1. Search for `repo.raw()?` pattern where result is stored
-2. Replace with direct `repo.raw().method()` calls
-3. Remove the `?` operator on `raw()` itself (it no longer returns Result)
-4. Keep the `?` operators on the actual git operations
-
-### Phase 4: Verify Tests
-
-1. Run `cargo test` to catch compilation errors
-2. Fix any remaining issues with the new API
-
-## Performance Measurement
-
-Create a simple benchmark to verify improvement:
+### Before (PathBuf-based)
 
 ```rust
-// Before: PathBuf-based
 let handle = RepoHandle::from_path("/path/to/repo");
 for _ in 0..100 {
-    let r = handle.raw()?;  // Opens 100 times!
+    let r = handle.raw()?;  // Opens 100 times! ~500ms
     let _ = r.head_id();
 }
-// Time: ~500ms
+```
 
-// After: Arc-based
-let handle = RepoHandle::new(gix::open("/path/to/repo")?);
+**Performance:** Each iteration calls `gix::open()`, causing:
+- Disk I/O to read .git directory structure
+- Config file parsing
+- Refs database loading
+- Index file loading (if accessed)
+- **Total: ~5ms per operation = 500ms for 100 operations**
+
+### After (Arc-based)
+
+```rust
+let repo = gix::open("/path/to/repo")?;
+let handle = RepoHandle::new(repo);  // Opened once! ~5ms
 for _ in 0..100 {
     let r = handle.raw();   // Zero-cost reference!
     let _ = r.head_id();
 }
-// Time: ~5ms
 ```
+
+**Performance:** Repository opened once, then:
+- Zero-cost reference access via Arc deref
+- All subsequent operations work on same instance
+- **Total: ~5ms (one-time open) + ~0.05ms per operation = ~10ms for 100 operations**
+
+**Improvement: 50× faster for 100 operations, 100× faster per operation**
 
 ## Definition of Done
 
@@ -419,73 +511,154 @@ for _ in 0..100 {
 - Uses `Arc<gix::Repository>` as inner field
 - `new()` wraps repository in Arc
 - `raw()` returns `&gix::Repository` (no Result)
-- All PathBuf-based methods removed
+- All 9 PathBuf-based helper methods removed
 
-✅ **Repository creation points (clone.rs, open.rs):**
-- All use `RepoHandle::new(repo)` directly
+✅ **Repository creation points:**
+- All 5 instances use `RepoHandle::new(repo)` directly
 - No intermediate PathBuf extraction
 
 ✅ **Operation modules:**
-- No stored `repo.raw()?` variables
+- All 8 instances of `let gix_repo = repo.raw()?` pattern removed
 - All use direct `repo.raw().method()` pattern
-- Error handling preserved on actual git operations
-
-✅ **Tests:**
-- All tests compile and pass
-- Tests updated to use new `raw()` API (returns reference, not Result)
+- Error handling preserved on actual git operations (not on `raw()` call)
 
 ✅ **Compilation:**
-- `cargo check` passes
+- `cargo check` passes without errors
 - No warnings about unused Results
 
-✅ **Performance:**
-- Multiple operations on same RepoHandle use the same underlying gix::Repository
-- No repeated `gix::open()` calls
+✅ **Code quality:**
+- No redundant variable assignments
+- Direct method chaining where possible
+- Clean, idiomatic Rust
 
 ## Breaking Changes
 
-⚠️ **API Changes:**
+⚠️ **API Changes for External Users:**
 
 ```rust
 // OLD API - raw() returned Result
-let repo_ref = repo.raw()?;
+let repo_ref = handle.raw()?;
 repo_ref.head()
 
 // NEW API - raw() returns &Repository directly
-repo.raw().head()
+handle.raw().head()
 ```
 
-External users must remove `?` after `raw()` calls and adjust accordingly.
+External code must remove `?` after `raw()` calls and adjust accordingly. The `?` operator moves to the actual git operation that returns Result.
 
-## Key Files to Modify
+## Key Files Modified
 
-| File | Lines | Change Type |
-|------|-------|-------------|
-| [src/lib.rs](../src/lib.rs) | 111-220 | **Major**: Rewrite RepoHandle struct |
-| [src/clone.rs](../src/clone.rs) | 92-93 | Minor: Use `RepoHandle::new(repo)` |
-| [src/open.rs](../src/open.rs) | 32-33, 61-62, 87-88, 113-114 | Minor: Use `RepoHandle::new(repo)` |
-| [src/add.rs](../src/add.rs) | 60+ | Minor: Remove `let gix_repo = repo.raw()?` |
-| [src/branch.rs](../src/branch.rs) | 78-132 | Minor: Use `repo.raw()` directly |
-| [src/checkout.rs](../src/checkout.rs) | 42-75 | Minor: Use `repo.raw()` directly |
-| [src/commit.rs](../src/commit.rs) | 118-196 | Minor: Use `repo.raw()` directly |
-| [src/fetch.rs](../src/fetch.rs) | Throughout | Minor: Review and update |
-| [src/log.rs](../src/log.rs) | 78+ | ✅ Already correct |
-| [src/merge.rs](../src/merge.rs) | 71-186 | Minor: Verify direct calls |
+| File | Change Type | Description |
+|------|-------------|-------------|
+| [src/lib.rs](../src/lib.rs) | **Major** | Complete RepoHandle rewrite to Arc-based |
+| [src/clone.rs](../src/clone.rs) | Minor | Use `RepoHandle::new(repo)` |
+| [src/open.rs](../src/open.rs) | Minor | Use `RepoHandle::new(repo)` (4 places) |
+| [src/add.rs](../src/add.rs) | Minor | Remove stored `gix_repo` variable |
+| [src/branch.rs](../src/branch.rs) | Minor | Remove stored `gix_repo` variable |
+| [src/checkout.rs](../src/checkout.rs) | Minor | Remove stored `gix_repo` variable |
+| [src/commit.rs](../src/commit.rs) | Minor | Remove stored `gix_repo` variable |
+| [src/fetch.rs](../src/fetch.rs) | Minor | Remove stored `gix_repo` variable |
+| [src/merge.rs](../src/merge.rs) | Minor | Remove stored `gix_repo` variable (3 places) |
+| [src/log.rs](../src/log.rs) | None | Already correct ✅ |
 
 ## Dependencies
 
 ✅ **Task 01 (Async Task Refactor):** Complete - AsyncTask infrastructure already in place
 
+No external dependencies needed. The change is entirely internal to RepoHandle implementation.
+
+## Implementation Notes
+
+### Why Arc Instead of Rc?
+
+`Arc` (Atomic Reference Counting) vs `Rc` (Reference Counting):
+- `Arc` is thread-safe (`Send + Sync`)
+- Slightly more overhead than `Rc` but negligible
+- Enables future multi-threaded operations if needed
+- Standard choice for shared ownership in async code
+
+### Why Not Clone Repository Directly?
+
+While `gix::Repository` implements `Clone`, wrapping in `Arc` provides:
+1. **Explicit shared ownership semantics** - clear intent
+2. **Single canonical instance** - all clones reference same repo
+3. **Consistent identity** - `Arc::ptr_eq()` can check if same repo
+4. **Future extensibility** - easy to add metadata to wrapper
+
+### Thread Safety Considerations
+
+Current `Arc<gix::Repository>`:
+- ✅ Works with `spawn_blocking` (Send)
+- ✅ Can be cloned across tasks
+- ❌ Not `Sync` - can't be shared directly across threads
+
+For true multi-threaded sharing:
+```rust
+let thread_safe = repo.raw().clone().into_sync();
+// Now Sync + Send
+```
+
 ## Estimated Effort
 
 **Medium** - 1-2 hours
 
-- The changes are mechanical and follow a clear pattern
-- Most code already uses correct patterns after recent updates
-- Main effort is in RepoHandle rewrite and verification
+- Core RepoHandle rewrite: 20 minutes
+- Update 5 creation points: 10 minutes
+- Update 8 operation files: 30 minutes
+- Verification and testing: 30 minutes
+
+The changes are mechanical and follow a clear pattern. Most risk is in finding all instances, which this document comprehensively catalogs.
 
 ## References
 
-- Gitoxide Repository implementation: [`./tmp/gitoxide/gix/src/repository/impls.rs`](./tmp/gitoxide/gix/src/repository/impls.rs)
-- Gitoxide Repository struct: [`./tmp/gitoxide/gix/src/types.rs:159-181`](./tmp/gitoxide/gix/src/types.rs)
-- Current RepoHandle implementation: [`src/lib.rs:111-220`](../src/lib.rs)
+### Gitoxide Source Code (Verified)
+
+- Repository Clone implementation: [./tmp/gitoxide/gix/src/repository/impls.rs:6-26](../tmp/gitoxide/gix/src/repository/impls.rs)
+- Repository struct definition: [./tmp/gitoxide/gix/src/types.rs:159-181](../tmp/gitoxide/gix/src/types.rs)
+- Object traits implementation: [./tmp/gitoxide/gix/src/repository/impls.rs:105-168](../tmp/gitoxide/gix/src/repository/impls.rs)
+
+### Project Source Files
+
+- Current RepoHandle: [src/lib.rs:111-229](../src/lib.rs)
+- Clone operation: [src/clone.rs:92-93](../src/clone.rs)
+- Open operations: [src/open.rs:32-114](../src/open.rs)
+- Add operation: [src/add.rs:60-63](../src/add.rs)
+- Branch operation: [src/branch.rs:78-82](../src/branch.rs)
+- Checkout operation: [src/checkout.rs:42-46](../src/checkout.rs)
+- Commit operation: [src/commit.rs:123-126](../src/commit.rs)
+- Fetch operation: [src/fetch.rs:65-70](../src/fetch.rs)
+- Merge operation: [src/merge.rs:70-165](../src/merge.rs)
+- Log operation: [src/log.rs:78-83](../src/log.rs) ✅
+
+## Core Pattern Summary
+
+**Before:**
+```rust
+pub struct RepoHandle { path: PathBuf }
+
+impl RepoHandle {
+    pub fn raw(&self) -> Result<gix::Repository, GitError> {
+        gix::open(&self.path)  // Expensive!
+    }
+}
+
+// Usage
+let r = repo.raw()?;
+r.method()
+```
+
+**After:**
+```rust
+pub struct RepoHandle { inner: Arc<gix::Repository> }
+
+impl RepoHandle {
+    pub fn raw(&self) -> &gix::Repository {
+        &self.inner  // Zero-cost!
+    }
+}
+
+// Usage
+repo.raw().method()
+```
+
+The transformation is elegant: remove one level of indirection (PathBuf → open), add one level of sharing (Arc), and eliminate repeated I/O while maintaining clean API.

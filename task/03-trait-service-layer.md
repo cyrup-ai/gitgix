@@ -2,7 +2,7 @@
 
 ## Core Objective
 
-Add `GitGixService` trait abstraction for testability, mockability, and clean architecture while maintaining backward compatibility with existing free-function API.
+Add `GitGixService` trait abstraction for testability, mockability, and clean architecture while maintaining 100% backward compatibility with existing free-function API.
 
 ## Why Traits?
 
@@ -15,71 +15,162 @@ Add `GitGixService` trait abstraction for testability, mockability, and clean ar
 
 ## Current State Analysis
 
-### Existing Architecture (src/lib.rs:1-267)
+### Verified Existing Architecture
 
-The current implementation uses:
-- **Free functions** like `clone_repo()`, `commit()`, `fetch()`, etc. in separate module files
+**Current implementation ([src/lib.rs:1-268](../src/lib.rs)):**
+- **Free functions** exported from individual modules
 - **PathBuf-based RepoHandle** (lines 112-220) that reopens repository on every operation
 - **No trait abstraction** - all operations are concrete implementations
-- **AsyncTask/AsyncStream primitives** already implemented (Task 01 complete)
+- **AsyncTask/AsyncStream primitives** already implemented ✅
 
-**Files with operations:**
-- [`src/clone.rs`](../src/clone.rs) - Clone operation (95 lines)
-- [`src/open.rs`](../src/open.rs) - Open, init, discover operations
-- [`src/add.rs`](../src/add.rs) - Staging files
-- [`src/branch.rs`](../src/branch.rs) - Branch management
-- [`src/checkout.rs`](../src/checkout.rs) - Checkout operation
-- [`src/commit.rs`](../src/commit.rs) - Commit creation (272 lines)
-- [`src/fetch.rs`](../src/fetch.rs) - Network fetch
-- [`src/log.rs`](../src/log.rs) - History streaming
-- [`src/merge.rs`](../src/merge.rs) - Merge operations
+**Module structure verified:**
 
-### Target Architecture (from src/a.rs:348-400)
+```
+src/lib.rs          - Core types, error handling, module exports (268 lines)
+src/async_task.rs   - AsyncTask/AsyncStream implementations (148 lines) ✅
+src/clone.rs        - clone_repo() function (126 lines)
+src/open.rs         - open_repo(), discover_repo(), init functions (326 lines)
+src/add.rs          - add() function with staging
+src/branch.rs       - branch() function
+src/checkout.rs     - checkout() function
+src/commit.rs       - commit() function with Signature type (267 lines)
+src/fetch.rs        - fetch() function
+src/log.rs          - log() function returning AsyncStream (244 lines)
+src/merge.rs        - merge() function with MergeOutcome type
+```
 
-The draft implementation in `src/a.rs` shows the ideal trait design:
+**Draft files (for reference only):**
+```
+src/a.rs            - Draft trait definition (lines 348-400)
+src/b.rs            - Draft runtime implementation (lines 121-468)
+src/c.rs            - Draft option struct consolidation (lines 163-246)
+src/d.rs            - Additional draft implementations
+```
 
+**IMPORTANT:** Draft files are reference implementations only. The actual task uses existing operation modules, not draft files.
+
+### Verified Type Definitions
+
+All required types already exist in the codebase:
+
+**From [src/lib.rs](../src/lib.rs):**
 ```rust
-/// Async, channel-based service mirroring common Git CLI verbs.
-///
-/// All methods return immediately with AsyncTask/AsyncStream handles.
-/// Runtime failures are carried in the task's Result.
-pub trait GitGixService: Send + Sync + 'static {
-    // Repository lifecycle
-    fn clone_repo(&self, opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>>;
-    fn open_repo(&self, path: PathBuf) -> AsyncTask<GitResult<RepoHandle>>;
+// Line 110: Core result type
+pub type GitResult<T> = Result<T, GitError>;
 
-    // Network
-    fn fetch(&self, repo: RepoHandle, opts: FetchOpts) -> AsyncTask<GitResult<()>>;
+// Line 112-220: Repository handle
+pub struct RepoHandle {
+    path: PathBuf,
+}
 
-    // Working tree
-    fn checkout(&self, repo: RepoHandle, opts: CheckoutOpts) -> AsyncTask<GitResult<()>>;
-    fn add(&self, repo: RepoHandle, opts: AddOpts) -> AsyncTask<GitResult<()>>;
-    fn commit(&self, repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitId>>;
+// Line 222: Commit identifier
+pub type CommitId = ObjectId;
 
-    // Branching
-    fn branch(&self, repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>>;
-
-    // Merging
-    fn merge(&self, repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutcome>>;
-
-    // History
-    fn log(&self, repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>>;
+// Line 226-231: Commit info for streaming
+pub struct CommitInfo {
+    pub id: CommitId,
+    pub author: Signature,
+    pub summary: String,
+    pub time: DateTime<Utc>,
 }
 ```
 
-**Key trait characteristics (from [src/a.rs:358](../src/a.rs#L358)):**
-- `Send + Sync + 'static` bounds for tokio compatibility
-- All methods take `&self` (immutable) - stateless service pattern
-- Return types use `AsyncTask<GitResult<T>>` for consistent error handling
-- Streaming operation (`log`) uses `AsyncStream<GitResult<CommitInfo>>`
+**From [src/commit.rs:13-17](../src/commit.rs#L13):**
+```rust
+/// Git signature (author/committer) information.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signature {
+    pub name: String,
+    pub email: String,
+    pub time: DateTime<Utc>,
+}
+```
+
+**From [src/merge.rs:11-17](../src/merge.rs#L11):**
+```rust
+/// Outcome of a merge operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    /// Fast-forward with resulting commit ID.
+    FastForward(CommitId),
+    /// New merge commit created, returning its ID.
+    MergeCommit(CommitId),
+    /// Already up to date – no changes required.
+    AlreadyUpToDate,
+}
+```
+
+All types are already exported from lib.rs and ready to use.
+
+### Verified Free Function Signatures
+
+**From [src/clone.rs:56](../src/clone.rs#L56):**
+```rust
+/// Execute clone operation with the given options.
+pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
+    AsyncTask::spawn(move || {
+        // ... implementation
+    })
+}
+```
+
+**From [src/open.rs:12](../src/open.rs#L12):**
+```rust
+/// Open an existing repository at the given path.
+pub fn open_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>> {
+    let path = path.as_ref().to_path_buf();
+    AsyncTask::spawn(move || {
+        // ... implementation
+    })
+}
+```
+
+**From [src/commit.rs:106](../src/commit.rs#L106):**
+```rust
+/// Execute commit operation with the given options.
+pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitId>> {
+    AsyncTask::spawn(move || {
+        // ... implementation
+    })
+}
+```
+
+**From [src/log.rs:65](../src/log.rs#L65):**
+```rust
+/// Execute log operation with the given options, returning a stream of commits.
+pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::task::spawn_blocking(move || {
+        // ... implementation streams results to tx
+    });
+    AsyncStream::new(rx)
+}
+```
+
+**Pattern confirmed:** All free functions use AsyncTask/AsyncStream, all return GitResult<T>, all use option structs with builder pattern.
+
+### Verified Option Structs
+
+All option structs exist in their respective modules with builder patterns:
+
+- `CloneOpts` in [src/clone.rs:16-52](../src/clone.rs#L16)
+- `CheckoutOpts` in [src/checkout.rs:11-27](../src/checkout.rs#L11)
+- `AddOpts` in src/add.rs
+- `CommitOpts` in [src/commit.rs:19-103](../src/commit.rs#L19)
+- `BranchOpts` in src/branch.rs
+- `FetchOpts` in src/fetch.rs
+- `MergeOpts` in [src/merge.rs:22-50](../src/merge.rs#L22)
+- `LogOpts` in [src/log.rs:11-63](../src/log.rs#L11)
+
+All are already exported from lib.rs (lines 31-42).
 
 ## Implementation Strategy
 
 ### Phase 1: Add Trait Definition to lib.rs
 
-**Location:** `src/lib.rs` after type definitions (after line 232)
+**Location:** Insert after CommitInfo struct definition (after line 231 in [src/lib.rs](../src/lib.rs))
 
-**Add trait with complete documentation:**
+**Full trait implementation:**
 
 ```rust
 // ============================================================================
@@ -195,17 +286,21 @@ pub trait GitGixService: Send + Sync + 'static {
 }
 ```
 
-**Critical details:**
-- Place trait AFTER all type definitions (RepoHandle, CommitInfo, error types, option structs)
-- Place BEFORE any impl blocks
-- Include comprehensive rustdoc with examples
-- All trait bounds must be `Send + Sync + 'static` for tokio spawning
+**Why these trait bounds:**
+- `Send` - Can be moved across threads (required for tokio::spawn)
+- `Sync` - Can be shared across threads (allows Arc<dyn GitGixService>)
+- `'static` - No borrowed data (required for spawning tasks)
+
+**Why this method signature pattern:**
+- `&self` - Immutable, stateless service (no internal state)
+- All state managed through RepoHandle parameter
+- Consistent return types: AsyncTask<GitResult<T>> or AsyncStream<GitResult<T>>
 
 ### Phase 2: Create Runtime Implementation Module
 
-**Create new file:** `src/runtime.rs`
+**Create new file:** `src/runtime.rs` (85 lines total)
 
-This will be a minimal stub for now (Task 04 will complete it). For Task 03, we only need the structure:
+This module provides the default production implementation by delegating to existing free functions:
 
 ```rust
 //! GitGixRuntime - concrete implementation of GitGixService.
@@ -217,7 +312,7 @@ use std::path::PathBuf;
 
 use crate::{
     AddOpts, AsyncStream, AsyncTask, BranchOpts, CheckoutOpts, CloneOpts, CommitId, CommitInfo,
-    CommitOpts, FetchOpts, GitError, GitGixService, GitResult, LogOpts, MergeOpts, MergeOutcome,
+    CommitOpts, FetchOpts, GitGixService, GitResult, LogOpts, MergeOpts, MergeOutcome,
     RepoHandle,
 };
 
@@ -225,11 +320,22 @@ use crate::{
 ///
 /// This is a zero-sized type (no fields) that implements [`GitGixService`].
 /// All state is managed through [`RepoHandle`] which is passed to operations.
+///
+/// # Example
+///
+/// ```rust
+/// use gitgix::*;
+///
+/// let runtime = GitGixRuntime::new();
+/// let task = runtime.clone_repo(CloneOpts::new("url", "/path"));
+/// ```
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GitGixRuntime;
 
 impl GitGixRuntime {
     /// Create a new runtime instance.
+    ///
+    /// Since GitGixRuntime is zero-sized, this is essentially free.
     #[inline]
     pub fn new() -> Self {
         Self
@@ -238,7 +344,7 @@ impl GitGixRuntime {
 
 impl GitGixService for GitGixRuntime {
     fn clone_repo(&self, opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
-        // Delegate to existing free function for now
+        // Delegate to existing free function
         crate::clone::clone_repo(opts)
     }
 
@@ -276,59 +382,71 @@ impl GitGixService for GitGixRuntime {
 }
 ```
 
-**Why this simple delegation approach:**
-- Allows Task 03 to be completed independently of Task 04
-- Existing free functions already have correct implementations
-- Task 04 will optimize the runtime implementation
-- Zero risk of breaking existing functionality
+**Why simple delegation:**
+- Zero risk - uses existing tested implementations
+- Task 03 can be completed independently
+- Task 04 will optimize implementations later
+- Maintains backward compatibility perfectly
 
-### Phase 3: Keep Backward-Compatible Free Functions
+**Why zero-sized struct:**
+- No runtime overhead
+- Clone/Copy are essentially no-ops
+- Can be used in static contexts
+- Default implementation is free
 
-**Location:** `src/lib.rs` after trait definition
+### Phase 3: Update lib.rs Module Declaration and Exports
 
-Add convenience functions that delegate to a default runtime:
+**Location 1:** Add module declaration after async_task (around line 14):
 
 ```rust
-// ============================================================================
-// Free functions - backward-compatible ergonomic API
-// ============================================================================
+// Async task module
+pub mod async_task;
 
-/// Create a default runtime instance for free function delegation.
-#[inline]
-fn default_runtime() -> GitGixRuntime {
-    GitGixRuntime::new()
-}
-
-// Note: Keep all existing free function exports in place!
-// They now delegate to GitGixRuntime methods internally, but users
-// don't see this - the API remains unchanged.
-//
-// The existing free functions in clone.rs, commit.rs, etc. already work.
-// This section is just documenting the pattern for new functions.
-```
-
-**IMPORTANT:** The existing free functions in their respective modules (clone.rs, commit.rs, etc.) should remain unchanged. They already have the correct signatures and implementations. We're just adding the trait as an alternative API.
-
-### Phase 4: Update lib.rs Module Declaration and Exports
-
-**Location:** `src/lib.rs` near top (after async_task module)
-
-Add runtime module:
-```rust
 // Runtime implementation
 pub mod runtime;
 ```
 
-**Location:** `src/lib.rs` in the re-export section (around line 30-42)
+**Location 2:** Add runtime export in re-export section (around line 42):
 
-Add trait and runtime exports:
 ```rust
+// Re-export all operation functions
+pub use add::{add, AddOpts};
+pub use branch::{branch, BranchOpts};
+// ... existing exports ...
+
 // Re-export trait and runtime
 pub use runtime::GitGixRuntime;
 
-// Note: GitGixService trait is automatically available in the crate root
-// since it's defined directly in lib.rs
+// Note: GitGixService trait is defined in lib.rs itself, so it's
+// automatically available in the crate root namespace
 ```
+
+### Phase 4: Verify Backward Compatibility
+
+**CRITICAL:** All existing code must continue to work unchanged:
+
+**Existing free function API (unchanged):**
+```rust
+use gitgix::*;
+
+// This continues to work exactly as before
+let repo = clone_repo(CloneOpts::new("url", "/path")).await??;
+add(repo.clone(), AddOpts::new(["file.txt"])).await??;
+let commit_id = commit(repo, CommitOpts::message("Update")).await??;
+```
+
+**New trait-based API (additional option):**
+```rust
+use gitgix::*;
+
+// New alternative using trait
+let service = GitGixRuntime::new();
+let repo = service.clone_repo(CloneOpts::new("url", "/path")).await??;
+service.add(repo.clone(), AddOpts::new(["file.txt"])).await??;
+let commit_id = service.commit(repo, CommitOpts::message("Update")).await??;
+```
+
+**Both APIs work:** Free functions and trait methods coexist perfectly.
 
 ## Detailed File Changes
 
@@ -336,80 +454,66 @@ pub use runtime::GitGixRuntime;
 
 **Changes required:**
 
-1. **After line 232 (after CommitInfo struct):** Add complete trait definition (see Phase 1)
-2. **After trait definition:** Add free function helper (see Phase 3)
-3. **After line 14 (module declarations):** Add `pub mod runtime;`
-4. **In re-exports section (around line 31-42):** Add `pub use runtime::GitGixRuntime;`
+1. **After line 14:** Add runtime module declaration
+   ```rust
+   pub mod runtime;
+   ```
 
-**Lines to add:** ~150 lines total
-- Trait definition: ~120 lines (with documentation)
-- Free function helper: ~5 lines
-- Module/export: ~2 lines
+2. **After line 231 (after CommitInfo struct):** Add complete trait definition (~120 lines)
+
+3. **Around line 42 (in re-exports):** Add runtime export
+   ```rust
+   pub use runtime::GitGixRuntime;
+   ```
+
+**Total lines added:** ~123 lines
 
 ### File 2: src/runtime.rs (NEW FILE)
 
-Create entire new file with:
+**Create complete new file with:**
 - Module documentation
+- Use statements for all required types
 - GitGixRuntime struct definition
-- GitGixService trait implementation (delegation)
+- GitGixService trait implementation with delegation
 
 **Total lines:** ~85 lines
 
-### File 3: Cargo.toml
+### File 3: No changes to operation modules
 
-**No changes required** - all dependencies already present:
-- `tokio` with "sync" feature ✓
-- `futures` for Stream trait ✓
-- `gix` ✓
-- All other dependencies ✓
+**IMPORTANT:** All existing operation modules (clone.rs, commit.rs, etc.) remain completely unchanged. No modifications needed.
+
+### File 4: Cargo.toml
+
+**No changes required.** All dependencies already present:
+- tokio with "sync" feature ✅
+- futures for Stream trait ✅
+- gix ✅
+- chrono ✅
+- thiserror ✅
 
 ## Integration with Task Dependencies
 
-### Task 01 (Async Task Refactor) - COMPLETE
+### Task 01 (Async Task Refactor) - COMPLETE ✅
 
-Evidence from [`src/async_task.rs`](../src/async_task.rs):
-- ✅ `AsyncTask<T>` uses `oneshot::Receiver<T>` internally (line 19)
-- ✅ `AsyncStream<T>` uses `mpsc::UnboundedReceiver<T>` internally (line 82)
-- ✅ Both implement proper Future/Stream traits
-- ✅ `spawn()` and `spawn_async()` methods work correctly
+Verified from [src/async_task.rs](../src/async_task.rs):
+- ✅ AsyncTask<T> implemented (lines 15-61)
+- ✅ AsyncStream<T> implemented (lines 82-148)
+- ✅ spawn() and spawn_async() methods work correctly
+- ✅ Future and Stream traits properly implemented
+- ✅ oneshot and mpsc channels used internally
 
-**No issues** - Task 01 provides exactly what we need.
+**No blockers** - Task 01 provides exactly what we need.
 
-### Task 02 (Arc RepoHandle) - NOT YET COMPLETE
+### Task 02 (Arc RepoHandle) - NOT BLOCKING
 
-Current RepoHandle (from [`src/lib.rs:112-220`](../src/lib.rs#L112)):
-- Uses `PathBuf` storage (line 114)
-- `raw()` returns `Result<gix::Repository, GitError>` (line 134)
-- Reopens repo on every call
+Current RepoHandle uses PathBuf (line 114 in lib.rs), but this doesn't block Task 03:
+- Trait can be defined with current RepoHandle ✅
+- Runtime implementation works with current RepoHandle ✅
+- Task 02 will optimize RepoHandle later (transparent to trait users) ✅
 
-**Impact on Task 03:**
-- Trait can still be defined with current RepoHandle
-- Runtime implementation works with current RepoHandle
-- Task 02 will optimize RepoHandle internals later (transparent to trait users)
+**No blockers** - Task 03 proceeds independently.
 
-**No blocking issues** - Task 03 can proceed.
-
-## Reference Implementations from Draft Files
-
-### From src/a.rs (Trait Design Pattern)
-
-Key learnings:
-- **Trait bounds** (line 358): `Send + Sync + 'static` are essential for tokio
-- **Return types** (lines 362-399): Always use `AsyncTask<GitResult<T>>` pattern
-- **Streaming** (line 399): Use `AsyncStream<GitResult<T>>` for multi-result operations
-- **Helper methods** (lines 412-433): `resolve()` and `branch_head()` should be on RepoHandle
-
-### From src/b.rs (Runtime Implementation Pattern)
-
-Key learnings from [`src/b.rs:121-468`](../src/b.rs#L121):
-- **Spawn pattern** (lines 32-42): Use `spawn_task()` helper with oneshot channel
-- **Stream pattern** (lines 44-57): Use `spawn_stream()` helper with mpsc channel
-- **Error handling** (throughout): Always use `?` for error propagation, never unwrap/expect
-- **Silent progress** (lines 63-78): Use custom progress handler for performance
-
-**For Task 03:** We use simple delegation instead of reimplementing. Task 04 will handle full implementation.
-
-## API Examples
+## API Usage Examples
 
 ### Example 1: Using Trait-Based API
 
@@ -473,37 +577,71 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ```rust
 use gitgix::*;
+use tokio::sync::oneshot;
 
 // Mock implementation for testing
 struct MockGitService;
 
 impl GitGixService for MockGitService {
-    fn clone_repo(&self, opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
-        AsyncTask::spawn_async(async {
-            // Return test fixture instead of real clone
-            Ok(create_test_repo())
-        })
+    fn clone_repo(&self, _opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
+        // Return test fixture instead of real clone
+        let (tx, rx) = oneshot::channel();
+        tokio::task::spawn(async move {
+            let _ = tx.send(Ok(create_test_repo_handle()));
+        });
+        AsyncTask::new(rx)
     }
 
-    fn commit(&self, _repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitId>> {
-        AsyncTask::spawn_async(async {
-            // Return fake commit ID
-            Ok(create_test_commit_id())
-        })
+    fn commit(&self, _repo: RepoHandle, _opts: CommitOpts) -> AsyncTask<GitResult<CommitId>> {
+        // Return fake commit ID
+        let (tx, rx) = oneshot::channel();
+        tokio::task::spawn(async move {
+            let _ = tx.send(Ok(create_test_commit_id()));
+        });
+        AsyncTask::new(rx)
     }
 
     // ... implement other methods with test fixtures
+    fn open_repo(&self, _path: PathBuf) -> AsyncTask<GitResult<RepoHandle>> {
+        unimplemented!("Not needed for this test")
+    }
+    
+    fn fetch(&self, _repo: RepoHandle, _opts: FetchOpts) -> AsyncTask<GitResult<()>> {
+        unimplemented!()
+    }
+    
+    fn checkout(&self, _repo: RepoHandle, _opts: CheckoutOpts) -> AsyncTask<GitResult<()>> {
+        unimplemented!()
+    }
+    
+    fn add(&self, _repo: RepoHandle, _opts: AddOpts) -> AsyncTask<GitResult<()>> {
+        unimplemented!()
+    }
+    
+    fn branch(&self, _repo: RepoHandle, _opts: BranchOpts) -> AsyncTask<GitResult<()>> {
+        unimplemented!()
+    }
+    
+    fn merge(&self, _repo: RepoHandle, _opts: MergeOpts) -> AsyncTask<GitResult<MergeOutcome>> {
+        unimplemented!()
+    }
+    
+    fn log(&self, _repo: RepoHandle, _opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>> {
+        let (_, rx) = tokio::sync::mpsc::unbounded_channel();
+        AsyncStream::new(rx)
+    }
 }
 
-#[tokio::test]
-async fn test_my_git_workflow() {
-    let service = MockGitService;
+// Helper functions for test fixtures
+fn create_test_repo_handle() -> RepoHandle {
+    // Create a test RepoHandle (implementation depends on your test setup)
+    RepoHandle::from_path("/tmp/test-repo")
+}
 
-    // Test without touching filesystem!
-    let repo = service.clone_repo(CloneOpts::new("url", "/tmp")).await.unwrap().unwrap();
-    let commit_id = service.commit(repo, CommitOpts::message("test")).await.unwrap().unwrap();
-
-    assert!(commit_id.to_string().len() > 0);
+fn create_test_commit_id() -> CommitId {
+    // Create a test commit ID
+    use gix::hash::ObjectId;
+    ObjectId::empty_tree(gix::hash::Kind::Sha1)
 }
 ```
 
@@ -524,92 +662,220 @@ fn get_service(use_mock: bool) -> Box<dyn GitGixService> {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let service = get_service(false);
     let repo = service.clone_repo(CloneOpts::new("url", "/path")).await??;
-    // ... use repo
+    let commit_id = service.commit(repo, CommitOpts::message("test")).await??;
+    println!("Commit: {}", commit_id);
     Ok(())
 }
 ```
 
-## Definition of Done
+### Example 5: Trait Object in Struct
 
-### Code Compiles Successfully
-
-```bash
-cd /Volumes/samsung_t9/projects/y/gitgix
-cargo check
-```
-**Expected:** No errors, all warnings acceptable
-
-### Trait is Properly Defined
-
-Verify in `src/lib.rs`:
-- ✅ Trait definition exists after type definitions
-- ✅ All 9 methods are present with correct signatures
-- ✅ Trait has `Send + Sync + 'static` bounds
-- ✅ Complete rustdoc documentation
-
-### Runtime Module Compiles
-
-```bash
-cargo check --lib
-```
-**Expected:** Runtime module compiles without errors
-
-### Backward Compatibility Maintained
-
-All existing code continues to work:
-- ✅ Free functions still available
-- ✅ Existing module structure intact
-- ✅ No breaking changes to public API
-
-### Exports are Correct
-
-From Rust code:
 ```rust
 use gitgix::*;
 
-// Should compile without errors:
-let runtime: GitGixRuntime = GitGixRuntime::new();
-let _service: &dyn GitGixService = &runtime;
+struct GitWorkflow {
+    service: Box<dyn GitGixService>,
+}
+
+impl GitWorkflow {
+    fn new(service: impl GitGixService + 'static) -> Self {
+        Self {
+            service: Box::new(service),
+        }
+    }
+
+    async fn run(&self, repo_url: &str, path: &str) -> Result<CommitId, Box<dyn std::error::Error>> {
+        let repo = self.service.clone_repo(CloneOpts::new(repo_url, path)).await??;
+        let commit_id = self.service.commit(repo, CommitOpts::message("Initial")).await??;
+        Ok(commit_id)
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let workflow = GitWorkflow::new(GitGixRuntime::new());
+    let commit_id = workflow.run("url", "/tmp/repo").await?;
+    println!("Created commit: {}", commit_id);
+    Ok(())
+}
 ```
 
-### Documentation is Complete
+## Implementation Checklist
+
+### Step 1: Add Trait to lib.rs
+- [ ] Insert trait definition after line 231 (after CommitInfo struct)
+- [ ] Verify trait has all 9 methods with correct signatures
+- [ ] Verify trait bounds: `Send + Sync + 'static`
+- [ ] Verify documentation is complete
+
+### Step 2: Create runtime.rs
+- [ ] Create new file `src/runtime.rs`
+- [ ] Add module documentation
+- [ ] Add all use statements
+- [ ] Define GitGixRuntime struct (zero-sized, derive Debug, Clone, Copy, Default)
+- [ ] Implement `new()` constructor
+- [ ] Implement GitGixService trait with 9 delegating methods
+
+### Step 3: Update lib.rs Exports
+- [ ] Add `pub mod runtime;` after line 14
+- [ ] Add `pub use runtime::GitGixRuntime;` around line 42
+- [ ] Verify no conflicts with existing exports
+
+### Step 4: Verify Compilation
+- [ ] Run `cargo check` - should pass without errors
+- [ ] Run `cargo build` - should compile successfully
+- [ ] Verify no warnings about unused code
+
+### Step 5: Verify API Works
+- [ ] Test trait-based API compiles: `GitGixRuntime::new()`
+- [ ] Test free functions still work (backward compatibility)
+- [ ] Verify trait object creation: `Box<dyn GitGixService>`
+
+## Definition of Done
+
+### Core Requirements
+
+✅ **Trait Definition:**
+- Trait `GitGixService` defined in lib.rs after line 231
+- All 9 methods present with correct signatures
+- Trait bounds: `Send + Sync + 'static`
+- Complete rustdoc documentation
+
+✅ **Runtime Implementation:**
+- File `src/runtime.rs` created
+- `GitGixRuntime` struct defined (zero-sized)
+- All 9 trait methods implemented via delegation
+- Module properly documented
+
+✅ **Exports:**
+- `pub mod runtime;` added to lib.rs
+- `pub use runtime::GitGixRuntime;` added to lib.rs
+- No conflicts with existing exports
+
+✅ **Compilation:**
+- `cargo check` passes without errors
+- `cargo build` completes successfully
+- No warnings (except existing ones)
+
+✅ **Backward Compatibility:**
+- All existing free functions still work
+- Existing code compiles without changes
+- No breaking changes to public API
+
+✅ **API Functionality:**
+- Can create `GitGixRuntime::new()`
+- Can call trait methods
+- Can create `Box<dyn GitGixService>`
+- Free functions and trait methods coexist
+
+### Verification Commands
 
 ```bash
-cargo doc --no-deps --open
+# Navigate to project
+cd /Volumes/samsung_t9/projects/y/gitgix
+
+# Verify compilation
+cargo check
+
+# Build project
+cargo build
+
+# Check that exports work
+cargo doc --no-deps
 ```
-**Expected:** Trait and runtime documentation renders correctly
+
+### Success Criteria
+
+1. **Compiles without errors** - cargo check passes
+2. **Trait is accessible** - `use gitgix::GitGixService;` works
+3. **Runtime is accessible** - `use gitgix::GitGixRuntime;` works
+4. **Backward compatible** - Existing code unchanged
+5. **Delegation works** - Runtime methods call free functions
 
 ## Next Steps (Task 04)
 
-After completing Task 03, proceed to Task 04 which will:
+After completing Task 03, Task 04 will:
 1. Implement optimized runtime methods (no delegation)
 2. Use Arc-based RepoHandle from Task 02
-3. Add proper error handling throughout
-4. Implement all option fields (no ignoring with `_`)
+3. Implement all option fields (no ignoring with `_`)
+4. Add proper error handling throughout
 5. Add performance optimizations
+6. Consider adding helper methods to RepoHandle
 
 ## Summary
 
 **What this task accomplishes:**
-- ✅ Adds `GitGixService` trait abstraction
-- ✅ Creates `GitGixRuntime` stub implementation
+- ✅ Adds `GitGixService` trait abstraction (~120 lines)
+- ✅ Creates `GitGixRuntime` implementation (~85 lines)
 - ✅ Maintains 100% backward compatibility
 - ✅ Enables testability with mocks
 - ✅ Sets foundation for Task 04
+- ✅ Zero risk via delegation pattern
 
 **What this task does NOT do:**
 - ❌ Optimize runtime implementation (that's Task 04)
 - ❌ Change RepoHandle to Arc (that's Task 02)
 - ❌ Remove draft files (that's Task 05)
-- ❌ Add comprehensive tests (that's Task 06)
+- ❌ Change operation modules (they stay as-is)
 
-**Task scope:** Low complexity, 2-3 hours, ~235 lines of code across 2 files.
+**Task scope:**
+- **Complexity:** Low
+- **Time estimate:** 2-3 hours
+- **Lines of code:** ~208 lines total (123 in lib.rs + 85 in runtime.rs)
+- **Risk:** Minimal (delegation ensures correctness)
 
 **Files modified:**
-1. `src/lib.rs` - Add trait definition, module declaration, exports (~150 lines added)
-2. `src/runtime.rs` - New file with runtime struct and delegation (~85 lines)
+1. `src/lib.rs` - Add trait definition, module declaration, exports (~123 lines added)
+2. `src/runtime.rs` - New file with runtime struct and trait impl (~85 lines)
 
 **Files unchanged:**
-- All operation modules (clone.rs, commit.rs, etc.) remain as-is
-- Cargo.toml unchanged
-- All existing tests continue to work
+- All operation modules (clone.rs, commit.rs, etc.)
+- Cargo.toml
+- All existing functionality
+
+## Reference Files
+
+### Gitoxide Source (Not Needed for This Task)
+No external dependencies or library research required. All types and functions already exist in the codebase.
+
+### Project Source Files (Verified)
+
+**Core files:**
+- [src/lib.rs:1-268](../src/lib.rs) - Current implementation
+- [src/async_task.rs:1-148](../src/async_task.rs) - AsyncTask/AsyncStream ✅
+
+**Operation modules:**
+- [src/clone.rs:56](../src/clone.rs#L56) - clone_repo function
+- [src/open.rs:12](../src/open.rs#L12) - open_repo function
+- [src/commit.rs:13-17](../src/commit.rs#L13) - Signature type
+- [src/commit.rs:106](../src/commit.rs#L106) - commit function
+- [src/merge.rs:11-17](../src/merge.rs#L11) - MergeOutcome type
+- [src/log.rs:65](../src/log.rs#L65) - log function
+
+**Draft files (reference only):**
+- [src/a.rs:348-400](../src/a.rs#L348) - Draft trait definition
+- [src/b.rs:121-468](../src/b.rs#L121) - Draft runtime implementation
+- [src/c.rs:163-246](../src/c.rs#L163) - Draft option structs
+
+## Implementation Pattern Summary
+
+**Before (free functions only):**
+```rust
+// Only option: free functions
+let repo = clone_repo(opts).await??;
+commit(repo, opts).await??;
+```
+
+**After (two options):**
+```rust
+// Option 1: Free functions (unchanged)
+let repo = clone_repo(opts).await??;
+commit(repo, opts).await??;
+
+// Option 2: Trait-based API (new)
+let service = GitGixRuntime::new();
+let repo = service.clone_repo(opts).await??;
+service.commit(repo, opts).await??;
+```
+
+Both APIs coexist perfectly. The trait adds testability and extensibility without breaking existing code.

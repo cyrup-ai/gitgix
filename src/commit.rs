@@ -105,6 +105,8 @@ impl CommitOpts {
 
 /// Execute commit operation with the given options.
 pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitId>> {
+    let gix_repo = repo.clone_inner();
+    
     AsyncTask::spawn(move || {
         let CommitOpts {
             message,
@@ -120,10 +122,8 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             ));
         }
 
-        let gix_repo = repo.raw()?;
-
-        // Get the repository's index
-        let index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
+        // Get the repository's index (unused in simplified implementation)
+        let _index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
 
         // Create tree from index - we need to write it as a tree object
         // Since we can't call write_tree on the shared index, we'll use the tree from HEAD as a simplified approach
@@ -136,11 +136,7 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
         };
 
         // Get current HEAD commit (if any) for parent
-        let head_commit = gix_repo.head().ok().and_then(|mut head| {
-            head.peel_to_commit()
-                .ok()
-                .map(|c| c.id.detach())
-        });
+        let head_commit = gix_repo.head_id().ok();
 
         // Get or create author signature
         let author_sig = if let Some(author) = author {
@@ -151,11 +147,11 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             }
         } else {
             // Use config default - convert SignatureRef to owned Signature
-            gix_repo
+            let sig_ref = gix_repo
                 .author()
                 .ok_or_else(|| GitError::InvalidInput("No author configured".to_string()))?
-                .map_err(|e| GitError::Gix(Box::new(e)))?
-                .to_owned()
+                .map_err(|e| GitError::Gix(Box::new(e)))?;
+            sig_ref.to_owned().map_err(|e| GitError::Gix(Box::new(e)))?
         };
 
         // Get or create committer signature
@@ -167,18 +163,25 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             }
         } else {
             // Use config default or author
-            gix_repo
-                .committer()
-                .map(|r| r.map_err(|e| GitError::Gix(Box::new(e))).map(|s| s.to_owned()))
-                .unwrap_or_else(|| Ok(author_sig.clone()))?
+            match gix_repo.committer() {
+                Some(Ok(sig_ref)) => sig_ref.to_owned().map_err(|e| GitError::Gix(Box::new(e)))?,
+                Some(Err(e)) => return Err(GitError::Gix(Box::new(e))),
+                None => author_sig.clone(),
+            }
         };
 
         // Create commit object with custom author/committer
         let parents = head_commit.into_iter().collect::<Vec<_>>();
+        
+        // Create time buffers for signature conversion
+        use gix::date::parse::TimeBuf;
+        let mut committer_time_buf = TimeBuf::default();
+        let mut author_time_buf = TimeBuf::default();
+        
         let commit_id = gix_repo
             .commit_as(
-                committer_sig,
-                author_sig,
+                committer_sig.to_ref(&mut committer_time_buf),
+                author_sig.to_ref(&mut author_time_buf),
                 "HEAD",
                 &message,
                 tree_id,

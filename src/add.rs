@@ -44,79 +44,95 @@ impl AddOpts {
 
 /// Execute add operation with the given options.
 pub fn add(repo: RepoHandle, opts: AddOpts) -> AsyncTask<GitResult<()>> {
+    let gix_repo = repo.clone_inner();
+    
     AsyncTask::spawn(move || {
-        let AddOpts {
-            paths,
-            update_only,
-        } = opts;
+        let AddOpts { paths, update_only } = opts;
 
         if paths.is_empty() {
-            return Err(GitError::InvalidInput(
-                "No paths specified for add".to_string(),
-            ));
+            return Err(GitError::InvalidInput("No paths specified for add".to_string()));
         }
+        
+        // Open MUTABLE index
+        let mut index = gix_repo.open_index().map_err(|e| GitError::Gix(e.into()))?;
 
-        // Open the repository once and reuse it
-        let gix_repo = repo.raw()?;
+        // Get repo path for path validation
+        let repo_path = gix_repo.workdir()
+            .ok_or_else(|| GitError::InvalidInput("Cannot add files in bare repository".to_string()))?;
 
-        // Get the repository's index
-        let index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
-
-        // Add each path to the index
         for path in paths {
-            // Convert absolute path to relative path from repo root
-            let repo_path = gix_repo.workdir().ok_or_else(|| {
-                GitError::InvalidInput("Cannot add files in bare repository".to_string())
-            })?;
-
+            // Convert to relative path
             let relative_path = if path.is_absolute() {
                 path.strip_prefix(repo_path).map_err(|_| {
-                    GitError::InvalidInput(format!(
-                        "Path {} is not within repository",
-                        path.display()
-                    ))
+                    GitError::InvalidInput(format!("Path {} is not within repository", path.display()))
                 })?
             } else {
                 &path
             };
 
-            // Check if the file exists
             let full_path = repo_path.join(relative_path);
+            
+            // Validate file exists
             if !full_path.exists() {
-                return Err(GitError::InvalidInput(format!(
-                    "Path does not exist: {}",
-                    full_path.display()
-                )));
+                return Err(GitError::InvalidInput(format!("Path does not exist: {}", full_path.display())));
             }
 
-            // Add the file to the index
-            // Note: This is a simplified implementation
-            // A full implementation would handle:
-            // - File content hashing
-            // - Directory recursion
-            // - Gitignore rules
-            // - Symlink handling
-            // - Update-only mode checking
+            // Check if file (not directory)
+            if !full_path.is_file() {
+                return Err(GitError::InvalidInput(format!("Path is not a file: {}", full_path.display())));
+            }
 
             // Convert path to BStr for gix API
             use gix::bstr::ByteSlice;
             let path_bstr = relative_path.as_os_str().as_encoded_bytes().as_bstr();
-            
-            // For now, we'll just validate the entry exists if in update_only mode
-            if update_only {
-                if index.entry_by_path(path_bstr).is_none() {
-                    return Err(GitError::InvalidInput(format!(
-                        "Path not in index (update-only mode): {}",
-                        relative_path.display()
-                    )));
-                }
+
+            // Handle update_only mode
+            if update_only && index.entry_by_path(path_bstr).is_none() {
+                return Err(GitError::InvalidInput(format!(
+                    "Path not in index (update-only mode): {}", relative_path.display()
+                )));
             }
-            
-            // TODO: Actually add file content to index using appropriate gix APIs
-            // Current implementation only validates
-            // Note: A full implementation would need mutable access to the index
-            // which requires using open_index() instead of the shared index()
+
+            // Read file contents
+            let contents = std::fs::read(&full_path)?;
+
+            // Write blob to ODB
+            let blob_id = gix_repo
+                .write_blob(&contents)
+                .map_err(|e| GitError::Gix(e.into()))?
+                .detach();
+
+            // Get metadata
+            let metadata = gix::index::fs::Metadata::from_path_no_follow(&full_path)?;
+
+            // Determine mode
+            use gix::index::entry::Mode;
+            let mode = if metadata.is_executable() {
+                Mode::FILE_EXECUTABLE
+            } else {
+                Mode::FILE
+            };
+
+            // Create stat
+            use gix::index::entry::Stat;
+            let stat = Stat::from_fs(&metadata)
+                .map_err(|e| GitError::InvalidInput(format!("Failed to create stat: {}", e)))?;
+
+            // Add to index
+            use gix::index::entry::Flags;
+            index.dangerously_push_entry(stat, blob_id, Flags::empty(), mode, path_bstr);
         }
+
+        // CRITICAL: Sort entries to maintain invariants
+        index.sort_entries();
+
+        // Write index to disk
+        let index_path = gix_repo.index_path();
+        let mut file = std::fs::File::create(&index_path)?;
+        
+        use gix::index::write::Options;
+        index.write_to(&mut file, Options::default())
+            .map_err(|e| GitError::Gix(e.into()))?;
 
         Ok(())
     })
@@ -143,7 +159,7 @@ mod tests {
     fn test_add_opts_single_path() {
         let opts = AddOpts::new(vec!["README.md"]);
 
-        assert_eq!(opts.paths.len(), 1);
+        assert_eq!(opts.len(), 1);
         assert_eq!(opts.paths[0], PathBuf::from("README.md"));
         assert!(!opts.update_only);
     }

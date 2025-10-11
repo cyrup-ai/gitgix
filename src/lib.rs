@@ -5,6 +5,7 @@
 //! implemented in its own module with builder patterns for ergonomic usage.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use gix::hash::ObjectId;
@@ -108,114 +109,78 @@ impl From<gix::clone::Error> for GitError {
 /// Convenience result alias.
 pub type GitResult<T> = Result<T, GitError>;
 
-/// Strong-typed repository wrapper used throughout the service.
+/// Strong-typed repository wrapper with Arc-based sharing.
+///
+/// Wraps a single `gix::Repository` instance in `Arc` for zero-cost cloning.
+/// The underlying gix::Repository is opened once and reused for all operations.
+///
+/// # Performance
+///
+/// Cloning this handle is cheap (atomic reference count increment).
+/// Accessing the repository via `raw()` is zero-cost (direct reference).
+///
+/// # Thread Safety
+///
+/// The wrapped `gix::Repository` is `Send` but not `Sync`.
+/// For multi-threaded access, convert to `ThreadSafeRepository` first.
 #[derive(Debug, Clone)]
 pub struct RepoHandle {
-    path: PathBuf,
+    inner: Arc<gix::Repository>,
 }
 
 impl RepoHandle {
     /// Create from an existing `gix::Repository`.
+    ///
+    /// The repository is wrapped in Arc for shared ownership.
+    /// Cloning this RepoHandle is cheap (atomic reference count increment).
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// let repo = gix::open("/path/to/repo")?;
+    /// let handle = RepoHandle::new(repo);
+    /// let handle2 = handle.clone(); // Cheap!
+    /// ```
     #[inline]
     pub fn new(inner: gix::Repository) -> Self {
         Self {
-            path: inner.git_dir().to_path_buf(),
+            inner: Arc::new(inner),
         }
     }
 
-    /// Create from a repository path.
+    /// Access the underlying `gix::Repository` with zero cost.
+    ///
+    /// Returns a reference to the Arc'd repository. No Result needed
+    /// because the repository is already open and validated.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// let head = handle.raw().head()?;
+    /// let config = handle.raw().config_snapshot();
+    /// ```
     #[inline]
-    pub fn from_path<P: Into<PathBuf>>(path: P) -> Self {
-        Self { path: path.into() }
+    pub fn raw(&self) -> &gix::Repository {
+        &self.inner
     }
 
-    /// Access the underlying `gix::Repository`.
+    /// Clone the underlying repository for use in async tasks.
+    ///
+    /// Creates a cheap clone of the repository with shared refs and objects
+    /// but with thread-local buffers cleared. This makes the cloned repository
+    /// Send-safe for use in spawn_blocking.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// let repo_clone = handle.clone_inner();
+    /// tokio::task::spawn_blocking(move || {
+    ///     // Use repo_clone safely in blocking task
+    /// });
+    /// ```
     #[inline]
-    pub fn raw(&self) -> Result<gix::Repository, GitError> {
-        gix::open(&self.path).map_err(GitError::from)
-    }
-
-    /// Get the repository path
-    pub fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    /// Check if this is a valid Git repository
-    pub fn is_repository(&self) -> bool {
-        gix::open(&self.path).is_ok()
-    }
-
-    /// Check if this is a bare repository
-    pub fn is_bare(&self) -> bool {
-        if let Ok(repo) = gix::open(&self.path) {
-            repo.workdir().is_none()
-        } else {
-            false
-        }
-    }
-
-    /// Get HEAD commit ID
-    pub fn head_id(&self) -> GitResult<String> {
-        let repo = self.raw()?;
-        let head = repo.head().map_err(|e| GitError::Gix(Box::new(e)))?;
-
-        Ok(head
-            .id()
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| "unknown".to_string()))
-    }
-
-    /// List all remote names
-    pub fn remote_names(&self) -> GitResult<Vec<String>> {
-        let repo = self.raw()?;
-        let remotes: Vec<String> = repo
-            .remote_names()
-            .into_iter()
-            .map(|name| name.to_string())
-            .collect();
-
-        Ok(remotes)
-    }
-
-    /// Parse a revision specification using rev_parse_single
-    pub fn parse_revision(&self, spec: &str) -> GitResult<gix::ObjectId> {
-        let repo = self.raw()?;
-        use gix::bstr::ByteSlice;
-        let object = repo
-            .rev_parse_single(spec.as_bytes().as_bstr())
-            .map_err(|e| GitError::Parse(format!("Invalid revision spec '{}': {}", spec, e)))?;
-
-        Ok(object.detach())
-    }
-
-    /// Get repository information
-    pub fn info(&self) -> GitResult<RepositoryInfo> {
-        let gix_repo = self.raw()?;
-        
-        Ok(RepositoryInfo {
-            path: self.path().to_path_buf(),
-            is_bare: gix_repo.is_bare(),
-            git_dir: gix_repo.git_dir().to_path_buf(),
-            work_dir: gix_repo.workdir().map(|p| p.to_path_buf()),
-        })
-    }
-
-    /// Get configuration snapshot
-    pub fn config(&self) -> GitResult<String> {
-        let repo = self.raw()?;
-        let config = repo.config_snapshot();
-
-        // Get some basic config info
-        let user_name = config
-            .string("user.name")
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        let user_email = config
-            .string("user.email")
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-
-        Ok(format!("User: {} <{}>", user_name, user_email))
+    pub fn clone_inner(&self) -> gix::Repository {
+        (*self.inner).clone()
     }
 }
 
