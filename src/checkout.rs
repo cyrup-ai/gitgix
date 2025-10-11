@@ -109,6 +109,15 @@ pub fn checkout(repo: RepoHandle, opts: CheckoutOpts) -> AsyncTask<GitResult<()>
             ));
         }
 
+        // Write updated index to disk
+        let index_path = repo.index_path();
+        let mut file = std::fs::File::create(&index_path)
+            .map_err(|e| GitError::Io(e))?;
+
+        use gix::index::write::Options;
+        index.write_to(&mut file, Options::default())
+            .map_err(|e| GitError::Gix(e.into()))?;
+
         // Step 9: Update HEAD (ONLY after successful checkout)
         repo.reference(
             "HEAD",

@@ -103,13 +103,16 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             return Ok(MergeOutcome::AlreadyUpToDate);
         }
 
+        // Check if we could fast-forward
+        let could_fast_forward = merge_base.detach() == our_commit_id;
+
         // Case 2: Our commit is the merge base (we can fast-forward to them)
-        if merge_base.detach() == our_commit_id && !no_ff {
+        if could_fast_forward && !no_ff {
             fast_forward_merge(&repo, their_commit_id_detached)?;
             return Ok(MergeOutcome::FastForward(their_commit_id_detached));
         }
 
-        // Case 3: Diverged history - create merge commit
+        // Case 3: Diverged history or forced merge commit - create merge commit
         let merge_commit_id = create_merge_commit(
             &repo,
             our_commit_id,
@@ -117,6 +120,8 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             &theirs,
             squash,
             commit,
+            no_ff,
+            could_fast_forward,
         )?;
         Ok(MergeOutcome::MergeCommit(merge_commit_id))
     })
@@ -142,6 +147,8 @@ fn create_merge_commit(
     their_name: &str,
     squash: bool,
     commit: bool,
+    no_ff: bool,
+    could_fast_forward: bool,
 ) -> GitResult<CommitId> {
     // Step 1: Get merge options from repository config
     let tree_merge_opts = repo
@@ -220,7 +227,20 @@ fn create_merge_commit(
         std::fs::write(&merge_head_path, format!("{}\n", their_commit))
             .map_err(|e| GitError::Gix(e.into()))?;
 
-        // 6e. Write index to disk
+        // 6e. Write MERGE_MSG with the merge message
+        let merge_msg_path = repo.path().join("MERGE_MSG");
+        let message = format!("Merge '{}'\n", their_name);
+        std::fs::write(&merge_msg_path, message)
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // 6f. Write MERGE_MODE if this is a forced merge commit (--no-ff on fast-forwardable)
+        if no_ff && could_fast_forward {
+            let merge_mode_path = repo.path().join("MERGE_MODE");
+            std::fs::write(&merge_mode_path, "no-ff\n")
+                .map_err(|e| GitError::Gix(e.into()))?;
+        }
+
+        // 6g. Write index to disk
         index
             .write(Default::default())
             .map_err(|e| GitError::Gix(e.into()))?;
