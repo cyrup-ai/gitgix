@@ -7,22 +7,39 @@ use tempfile::TempDir;
 
 /// Create an **isolated, temporary repository** seeded with a single commit.
 /// The repo is _not_ bare – a work-tree is required for most workflows.
-pub async fn seeded_repo() -> (TempDir, Arc<GitGixService>) {
-    let tmp = TempDir::new().expect("temp dir");
-    let service = Arc::new(GitGixService::init_repo(tmp.path()).await.expect("init"));
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - Temporary directory creation fails
+/// - Repository initialization fails
+/// - File write operations fail
+/// - Git add or commit operations fail
+pub async fn seeded_repo() -> Result<(TempDir, Arc<GitGixService>), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()
+        .map_err(|e| format!("Failed to create temporary directory: {}", e))?;
+    
+    let service = Arc::new(
+        GitGixService::init_repo(tmp.path())
+            .await
+            .map_err(|e| format!("Failed to initialize repository: {}", e))?
+    );
 
     // add an initial file + commit so `HEAD` exists
     let file_path = tmp.path().join("README.md");
     tokio::fs::write(&file_path, b"# temp repo\n")
         .await
-        .expect("write");
+        .map_err(|e| format!("Failed to write README file: {}", e))?;
 
-    service.add(vec![file_path.clone()]).await.expect("git add");
+    service
+        .add(vec![file_path.clone()])
+        .await
+        .map_err(|e| format!("Failed to git add: {}", e))?;
 
     service
         .commit("seed", "ci@example.com", "Seed commit")
         .await
-        .expect("git commit");
+        .map_err(|e| format!("Failed to git commit: {}", e))?;
 
-    (tmp, service)
+    Ok((tmp, service))
 }

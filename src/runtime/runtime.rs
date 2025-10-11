@@ -323,15 +323,14 @@ impl GitGixService for GitGixRuntime {
                 branch.set_upstream(Some(("origin", opts.name.as_str())))?;
             }
             if opts.checkout {
-                // Validate not bare (defensive pattern from branch.rs:208)
-                if repo.raw().worktree().is_none() {
-                    return Err(GitError::InvalidInput(
-                        "Cannot checkout branch in bare repository".to_string(),
-                    ));
-                }
+                // Validate not bare (defensive pattern from checkout.rs)
+                let worktree = repo.raw()
+                    .worktree()
+                    .ok_or_else(|| GitError::InvalidInput(
+                        "Cannot checkout branch in bare repository".to_string()
+                    ))?;
                 
                 repo.raw().set_head(target)?;
-                let worktree = repo.raw().worktree().unwrap(); // Safe: checked above
                 worktree
                     .checkout_builder()
                     .force(opts.force)
