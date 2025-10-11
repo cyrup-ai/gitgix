@@ -75,17 +75,19 @@ pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
         // Resolve start point (default to HEAD if not specified)
         let start_point = start_point.unwrap_or_else(|| "HEAD".to_string());
 
-        let parsed = repo.raw().rev_parse(&start_point).map_err(|e| {
+        let gix_repo = repo.raw()?;
+        use gix::bstr::ByteSlice;
+        let parsed = gix_repo.rev_parse(start_point.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid start point '{}': {}", start_point, e))
         })?;
 
-        let target_id = parsed.single().map_err(|_| {
+        let target_id = parsed.single().ok_or_else(|| {
             GitError::InvalidInput(format!("Ambiguous start point: {}", start_point))
         })?;
 
         // Check if branch already exists
         let branch_ref = format!("refs/heads/{}", name);
-        let branch_exists = repo.raw().find_reference(&branch_ref).is_ok();
+        let branch_exists = gix_repo.find_reference(&branch_ref).is_ok();
 
         if branch_exists && !force {
             return Err(GitError::InvalidInput(format!(
@@ -94,41 +96,25 @@ pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
             )));
         }
 
-        // Create or update the branch reference
-        let mut transaction = repo
-            .raw()
-            .refs
-            .transaction()
-            .map_err(|e| GitError::Gix(e.into()))?;
-
-        let change = if branch_exists {
-            // Update existing branch
-            gix::refs::transaction::Change::Update {
-                log: gix::refs::transaction::LogChange {
-                    message: format!("branch: Reset to {}", start_point).into(),
-                    mode: gix::refs::transaction::RefLog::AndRefLogId,
-                },
-                expected: gix::refs::transaction::PreviousValue::Any,
-                new: gix::refs::Target::Peeled(target_id),
-            }
+        // Create or update the branch reference using high-level API
+        let constraint = if branch_exists {
+            gix::refs::transaction::PreviousValue::Any
         } else {
-            // Create new branch
-            gix::refs::transaction::Change::Update {
-                log: gix::refs::transaction::LogChange {
-                    message: format!("branch: Created from {}", start_point).into(),
-                    mode: gix::refs::transaction::RefLog::AndRefLogId,
-                },
-                expected: gix::refs::transaction::PreviousValue::MustNotExist,
-                new: gix::refs::Target::Peeled(target_id),
-            }
+            gix::refs::transaction::PreviousValue::MustNotExist
         };
 
-        transaction
-            .change_ref(&branch_ref, change)
-            .map_err(|e| GitError::Gix(e.into()))?;
+        let message = if branch_exists {
+            format!("branch: Reset to {}", start_point)
+        } else {
+            format!("branch: Created from {}", start_point)
+        };
 
-        // Commit the transaction
-        transaction.commit().map_err(|e| GitError::Gix(e.into()))?;
+        gix_repo.reference(
+            branch_ref.as_str(),
+            target_id,
+            constraint,
+            message,
+        ).map_err(|e| GitError::Gix(e.into()))?;
 
         Ok(())
     })

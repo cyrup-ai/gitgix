@@ -220,3 +220,72 @@ Full test coverage, performance verification, code review.
 
 ## Getting Started
 
+
+**Start with Task 01**, then proceed sequentially:
+
+1. Read task file completely
+2. Use sequential thinking to plan approach
+3. Implement with zero compromises
+4. Test thoroughly before moving to next task
+5. Review five times before calling "complete"
+
+**Never:**
+- Skip steps
+- Leave TODOs
+- Use unwrap/expect in src/
+- Make simplifying assumptions
+- Rush to completion
+
+**Always:**
+- Verify against quality standards
+- Test edge cases
+- Document thoroughly
+- Review code five times
+- Ensure elegance and performance
+
+## Final Notes
+
+This is a **quality over speed** project. The goal is to create the absolute best implementation possible - zero allocation, blazing fast, elegant, ergonomic, fully tested, comprehensively documented.
+
+Take the time to do it right. Use ultrathink. Review multiple times. Test extensively. Make it perfect.
+
+**The result will be:**
+- A production-ready runtime implementation
+- 10-100× performance improvement
+- Clean, testable architecture
+- Zero technical debt
+- Code you're proud of
+
+## Quick Reference
+
+**Task Files:**
+- `00-overview.md` ← You are here
+- `01-async-task-refactor.md` → Start here
+- `02-repohandle-arc-migration.md`
+- `03-trait-service-layer.md`
+- `04-runtime-implementation.md`
+- `05-integration-cleanup.md`
+- `06-verification-testing.md`
+
+**Commands:**
+```bash
+# Start fresh
+cd /path/to/gitgix
+
+# Work on tasks
+cat task/01-async-task-refactor.md
+
+# Validate
+cargo check
+cargo clippy -- -D warnings
+cargo test
+cargo bench
+
+# Complete
+rm src/a.rs src/b.rs src/c.rs src/d.rs
+git commit -m "feat: trait-based runtime with Arc handles"
+```
+
+---
+
+**Let's build something exceptional. 🚀**

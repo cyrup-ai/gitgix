@@ -144,7 +144,7 @@ pub fn probe_repository<P: AsRef<Path>>(path: P) -> GitResult<RepositoryInfo> {
         path: path.to_path_buf(),
         is_bare: repo.is_bare(),
         git_dir: repo.git_dir().to_path_buf(),
-        work_dir: repo.work_dir().map(|p| p.to_path_buf()),
+        work_dir: repo.workdir().map(|p| p.to_path_buf()),
     })
 }
 

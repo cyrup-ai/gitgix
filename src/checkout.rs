@@ -39,39 +39,26 @@ pub fn checkout(repo: RepoHandle, opts: CheckoutOpts) -> AsyncTask<GitResult<()>
         } = opts;
 
         // Resolve the reference to ensure it exists
-        let parsed = repo.raw().rev_parse(&reference).map_err(|e| {
+        let gix_repo = repo.raw()?;
+        use gix::bstr::ByteSlice;
+        let parsed = gix_repo.rev_parse(reference.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid reference '{}': {}", reference, e))
         })?;
 
         let object_id = parsed
             .single()
-            .map_err(|_| GitError::InvalidInput(format!("Ambiguous reference: {}", reference)))?;
+            .ok_or_else(|| GitError::InvalidInput(format!("Ambiguous reference: {}", reference)))?;
 
         // For now, this is a simplified implementation that updates HEAD
         // Full checkout would require complex worktree operations
-        let repo_ref = repo.raw();
 
-        // Update HEAD to point to the target
-        let mut transaction = repo_ref
-            .refs
-            .transaction()
-            .map_err(|e| GitError::Gix(e.into()))?;
-
-        transaction
-            .change_ref(
-                "HEAD",
-                gix::refs::transaction::Change::Update {
-                    log: gix::refs::transaction::LogChange {
-                        message: format!("checkout: moving from HEAD to {}", reference).into(),
-                        mode: gix::refs::transaction::RefLog::AndRefLogId,
-                    },
-                    expected: gix::refs::transaction::PreviousValue::Any,
-                    new: gix::refs::Target::Peeled(object_id),
-                },
-            )
-            .map_err(|e| GitError::Gix(e.into()))?;
-
-        transaction.commit().map_err(|e| GitError::Gix(e.into()))?;
+        // Update HEAD to point to the target using high-level API
+        gix_repo.reference(
+            "HEAD",
+            object_id,
+            gix::refs::transaction::PreviousValue::Any,
+            format!("checkout: moving from HEAD to {}", reference),
+        ).map_err(|e| GitError::Gix(e.into()))?;
 
         Ok(())
     })

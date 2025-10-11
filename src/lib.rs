@@ -180,23 +180,23 @@ impl RepoHandle {
     /// Parse a revision specification using rev_parse_single
     pub fn parse_revision(&self, spec: &str) -> GitResult<gix::ObjectId> {
         let repo = self.raw()?;
+        use gix::bstr::ByteSlice;
         let object = repo
-            .rev_parse_single(spec)
+            .rev_parse_single(spec.as_bytes().as_bstr())
             .map_err(|e| GitError::Parse(format!("Invalid revision spec '{}': {}", spec, e)))?;
 
-        Ok(object.id)
+        Ok(object.detach())
     }
 
     /// Get repository information
     pub fn info(&self) -> GitResult<RepositoryInfo> {
-        let head_id = self.head_id().unwrap_or_else(|_| "unknown".to_string());
-        let remotes = self.remote_names().unwrap_or_default();
-
+        let gix_repo = self.raw()?;
+        
         Ok(RepositoryInfo {
             path: self.path().to_path_buf(),
-            head_commit: head_id,
-            remotes,
-            is_bare: self.is_bare(),
+            is_bare: gix_repo.is_bare(),
+            git_dir: gix_repo.git_dir().to_path_buf(),
+            work_dir: gix_repo.workdir().map(|p| p.to_path_buf()),
         })
     }
 
@@ -246,14 +246,15 @@ mod tests {
     fn test_repository_info() {
         let info = RepositoryInfo {
             path: PathBuf::from("/test"),
-            head_commit: "abc123".to_string(),
-            remotes: vec!["origin".to_string()],
             is_bare: false,
+            git_dir: PathBuf::from("/test/.git"),
+            work_dir: Some(PathBuf::from("/test")),
         };
 
-        assert_eq!(info.head_commit, "abc123");
-        assert_eq!(info.remotes.len(), 1);
+        assert_eq!(info.path, PathBuf::from("/test"));
         assert!(!info.is_bare);
+        assert_eq!(info.git_dir, PathBuf::from("/test/.git"));
+        assert_eq!(info.work_dir, Some(PathBuf::from("/test")));
     }
 
     #[test]

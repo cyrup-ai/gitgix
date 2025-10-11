@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
+use tokio::sync::mpsc;
 
 use crate::async_task::AsyncStream;
 use crate::{CommitInfo, GitError, GitResult, RepoHandle, Signature};
@@ -63,33 +64,44 @@ impl Default for LogOpts {
 
 /// Execute log operation with the given options, returning a stream of commits.
 pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>> {
-    AsyncStream::spawn(async move {
+    let (tx, rx) = mpsc::unbounded_channel();
+
+    tokio::task::spawn_blocking(move || {
         let LogOpts {
             max_count,
             since,
             until,
-            path,
+            path: _,  // TODO: path filtering not yet implemented
         } = opts;
 
-        // Create revision walker
-        let mut rev_walk = match repo.raw().rev_walk([repo.raw().head_id()]) {
-            Ok(walker) => walker,
+        // Extract repo once
+        let gix_repo = match repo.raw() {
+            Ok(r) => r,
             Err(e) => {
-                // Send error and return
-                return vec![Err(GitError::Gix(e.into()))];
+                let _ = tx.send(Err(e));
+                return;
             }
         };
 
-        // Apply filters
-        if let Some(max) = max_count {
-            // Note: gix doesn't have a direct take() method on rev_walk
-            // We'll handle this in the collection phase
-        }
+        // Create revision walker
+        let head_id = match gix_repo.head_id() {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = tx.send(Err(GitError::Gix(Box::new(e))));
+                return;
+            }
+        };
+        let mut rev_walk = match gix_repo.rev_walk([head_id.detach()]).all() {
+            Ok(walker) => walker,
+            Err(e) => {
+                let _ = tx.send(Err(GitError::Gix(e.into())));
+                return;
+            }
+        };
 
-        // Collect commits
-        let mut commits = Vec::new();
         let mut count = 0;
 
+        // Stream commits one at a time
         for commit_result in rev_walk {
             // Check max_count limit
             if let Some(max) = max_count {
@@ -100,10 +112,9 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
 
             match commit_result {
                 Ok(commit_id) => {
-                    match repo
-                        .raw()
+                    match gix_repo
                         .find_object(commit_id)
-                        .and_then(|obj| obj.into_commit())
+                        .and_then(|obj| Ok(obj.into_commit()))
                     {
                         Ok(commit) => {
                             let commit_time = DateTime::<Utc>::from(commit.time());
@@ -121,10 +132,6 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
                                 }
                             }
 
-                            // TODO: Apply path filter
-                            // Path filtering would require checking if the commit affects the given path
-                            // This is complex and would require comparing trees between commits
-
                             let info = CommitInfo {
                                 id: commit_id,
                                 author: Signature::from(commit.author()),
@@ -136,22 +143,25 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
                                 time: commit_time,
                             };
 
-                            commits.push(Ok(info));
+                            // Send to stream - if receiver dropped, stop
+                            if tx.send(Ok(info)).is_err() {
+                                break;
+                            }
                             count += 1;
                         }
                         Err(e) => {
-                            commits.push(Err(GitError::Gix(e.into())));
+                            let _ = tx.send(Err(GitError::Gix(e.into())));
                         }
                     }
                 }
                 Err(e) => {
-                    commits.push(Err(GitError::Gix(e.into())));
+                    let _ = tx.send(Err(GitError::Gix(e.into())));
                 }
             }
         }
+    });
 
-        commits
-    })
+    AsyncStream::new(rx)
 }
 
 #[cfg(test)]

@@ -62,9 +62,11 @@ pub fn fetch(repo: RepoHandle, opts: FetchOpts) -> AsyncTask<GitResult<()>> {
         } = opts;
 
         // Find the remote
-        let remote = repo
-            .raw()
-            .find_remote(&remote)
+        let gix_repo = repo.raw()?;
+        use gix::bstr::ByteSlice;
+        let remote_bstr = remote.as_bytes().as_bstr();
+        let remote = gix_repo
+            .find_remote(remote_bstr)
             .map_err(|e| GitError::InvalidInput(format!("Remote '{}' not found: {}", remote, e)))?;
 
         // Connect to the remote

@@ -79,15 +79,15 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
         // Prepare clone operation
         let mut prepare = gix::prepare_clone(parsed_url, &destination).map_err(GitError::from)?;
 
-        // Execute fetch and checkout (simplified - no advanced options for now)
-        let (mut checkout, _outcome) = prepare
+        // Execute fetch and checkout (gix 0.73 API)
+        let (mut prepare_checkout, _outcome) = prepare
             .fetch_then_checkout(Discard, &AtomicBool::new(false))
-            .map_err(GitError::from)?;
+            .map_err(|e| GitError::Gix(Box::new(e)))?;
 
         // Complete checkout to get repository
-        let (repo, _outcome) = checkout
+        let (repo, _outcome) = prepare_checkout
             .main_worktree(Discard, &AtomicBool::new(false))
-            .map_err(GitError::from)?;
+            .map_err(|e| GitError::Gix(Box::new(e)))?;
 
         let git_dir = repo.git_dir().to_path_buf();
         Ok(RepoHandle::from_path(git_dir))
