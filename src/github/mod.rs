@@ -1,0 +1,59 @@
+//! GitHub API operations module
+//!
+//! Provides GitHub API operations using the octocrab library.
+
+// GitHub API operations - Issues
+pub mod add_issue_comment;
+pub mod create_issue;
+pub mod get_issue;
+pub mod get_issue_comments;
+pub mod list_issues;
+pub mod search_issues;
+pub mod update_issue;
+
+// GitHub API operations - Pull Requests
+pub mod add_pull_request_review_comment;
+pub mod create_pull_request;
+pub mod create_pull_request_review;
+pub mod get_pull_request_comments;
+pub mod get_pull_request_files;
+pub mod get_pull_request_reviews;
+pub mod get_pull_request_status;
+pub mod request_copilot_review;
+pub mod update_pull_request;
+
+// GitHub API operations - Repositories
+pub mod create_branch;
+pub mod create_or_update_file;
+pub mod create_repository;
+pub mod fork_repository;
+pub mod get_file_contents;
+pub mod push_files;
+pub mod search_repositories;
+
+// Re-export all operation functions
+pub use add_issue_comment::add_issue_comment;
+pub use create_issue::create_issue;
+pub use get_issue::get_issue;
+pub use get_issue_comments::get_issue_comments;
+pub use list_issues::list_issues;
+pub use search_issues::search_issues;
+pub use update_issue::update_issue;
+
+pub use add_pull_request_review_comment::add_pull_request_review_comment;
+pub use create_pull_request::create_pull_request;
+pub use create_pull_request_review::create_pull_request_review;
+pub use get_pull_request_comments::get_pull_request_comments;
+pub use get_pull_request_files::get_pull_request_files;
+pub use get_pull_request_reviews::get_pull_request_reviews;
+pub use get_pull_request_status::get_pull_request_status;
+pub use request_copilot_review::request_copilot_review;
+pub use update_pull_request::update_pull_request;
+
+pub use create_branch::create_branch;
+pub use create_or_update_file::create_or_update_file;
+pub use create_repository::create_repository;
+pub use fork_repository::fork_repository;
+pub use get_file_contents::get_file_contents;
+pub use push_files::push_files;
+pub use search_repositories::search_repositories;

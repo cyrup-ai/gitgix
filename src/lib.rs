@@ -10,35 +10,36 @@ use chrono::{DateTime, Utc};
 use gix::hash::ObjectId;
 use thiserror::Error;
 
-// Async task module
-pub mod async_task;
+// Module declarations
+pub mod git;
+pub mod github;
+pub mod runtime;
 
-// Re-export async task types
-pub use crate::async_task::{AsyncStream, AsyncTask, EmitterBuilder};
+// Re-export runtime types
+pub use runtime::{AsyncStream, AsyncTask, EmitterBuilder};
 
-// Import all operation modules
-pub mod add;
-pub mod branch;
-pub mod checkout;
-pub mod clone;
-pub mod commit;
-pub mod fetch;
-pub mod log;
-pub mod merge;
-pub mod open;
-
-// Re-export all operation functions
-pub use add::{add, AddOpts};
-pub use branch::{branch, BranchOpts};
-pub use checkout::{checkout, CheckoutOpts};
-pub use clone::{clone_repo, CloneOpts};
-pub use commit::{commit, CommitOpts, Signature};
-pub use fetch::{fetch, FetchOpts};
-pub use log::{log, LogOpts};
-pub use merge::{merge, MergeOpts, MergeOutcome};
-pub use open::{
+// Re-export Git operations
+pub use git::{
+    add, branch, checkout, clone_repo, commit, fetch, log, merge,
     discover_repo, init_bare_repo, init_repo, is_repository, open_repo, probe_repository,
-    RepositoryInfo,
+    AddOpts, BranchOpts, CheckoutOpts, CloneOpts, CommitOpts, FetchOpts, LogOpts,
+    MergeOpts, MergeOutcome, RepositoryInfo, Signature,
+};
+
+// Re-export GitHub operations (with aliases to avoid conflicts)
+pub use github::{
+    // Issues
+    add_issue_comment, create_issue, get_issue, get_issue_comments, list_issues,
+    search_issues, update_issue,
+    // Pull Requests
+    add_pull_request_review_comment, create_pull_request, create_pull_request_review,
+    get_pull_request_comments, get_pull_request_files, get_pull_request_reviews,
+    get_pull_request_status, request_copilot_review, update_pull_request,
+    // Repositories (with aliases)
+    create_branch as create_github_branch,
+    create_or_update_file, create_repository, fork_repository, get_file_contents,
+    push_files as github_push_files,
+    search_repositories,
 };
 
 /// Error types for GitGix operations
