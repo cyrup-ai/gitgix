@@ -143,20 +143,17 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
                                 }
                             }
 
-                            // Apply path filter
+                            // Apply path filter if specified
                             if let Some(ref filter_path) = normalized_path {
                                 match commit_touches_path(&repo, &commit, filter_path) {
-                                    Ok(true) => {
-                                        // Path matches, include this commit
-                                    }
-                                    Ok(false) => {
-                                        // Path doesn't match, skip this commit
-                                        continue;
+                                    Ok(touches) => {
+                                        if !touches {
+                                            continue;  // Skip commits that don't touch the path
+                                        }
                                     }
                                     Err(e) => {
-                                        // Error checking path, send error and continue
                                         let _ = tx.send(Err(e));
-                                        continue;
+                                        return;
                                     }
                                 }
                             }

@@ -741,9 +741,21 @@ impl GithubSearch {
         let url = repo.clone_url.as_deref().unwrap_or("");
         let stars = repo.stargazers_count.unwrap_or(0) as u32;
 
+        // Extract owner safely - repository must have owner to fetch commits
+        let owner_login = repo.owner
+            .as_ref()
+            .ok_or_else(|| SearchError::InvalidQuery {
+                details: format!(
+                    "Repository '{}' has no owner information - cannot fetch commits",
+                    repo_name
+                )
+            })?
+            .login
+            .as_str();
+
         // Get latest commit
         let commits_resp = octocrab
-            .repos(&repo.owner.as_ref().unwrap().login, &repo.name)
+            .repos(owner_login, &repo.name)
             .list_commits()
             .per_page(1)
             .send()

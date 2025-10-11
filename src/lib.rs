@@ -14,7 +14,7 @@ use thiserror::Error;
 pub mod async_task;
 
 // Re-export async task types
-pub use crate::async_task::{AsyncStream, AsyncTask};
+pub use crate::async_task::{AsyncStream, AsyncTask, EmitterBuilder};
 
 // Import all operation modules
 pub mod add;

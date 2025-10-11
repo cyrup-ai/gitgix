@@ -116,6 +116,65 @@ impl<T> Stream for AsyncStream<T> {
     }
 }
 
+// ============================================================================
+// EmitterBuilder - Batch-to-stream conversion for API results
+// ============================================================================
+
+/// Builder for converting batch API results into streams.
+///
+/// Used by GitHub API operations that fetch all results into a Vec
+/// and then stream them one at a time to the caller.
+pub struct EmitterBuilder<T, E> {
+    future_factory: Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Vec<T>, E>> + Send>> + Send>,
+}
+
+impl<T, E> EmitterBuilder<T, E>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+{
+    /// Create a new emitter builder with a future factory.
+    ///
+    /// The factory returns a pinned future that produces Result<Vec<T>, E>.
+    pub fn new(
+        future_factory: Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Vec<T>, E>> + Send>> + Send>,
+    ) -> Self {
+        Self { future_factory }
+    }
+
+    /// Emit items from the future result through a stream.
+    ///
+    /// - `transform`: Function to transform each item (typically identity |v| v)
+    /// - `on_error`: Error handler called if the future fails (typically no-op |_| {})
+    pub fn emit<F, G>(self, transform: F, on_error: G) -> AsyncStream<Result<T, E>>
+    where
+        F: Fn(T) -> T + Send + 'static,
+        G: Fn(&E) + Send + 'static,
+    {
+        let (tx, rx) = mpsc::unbounded_channel();
+        
+        tokio::spawn(async move {
+            let future = (self.future_factory)();
+            match future.await {
+                Ok(items) => {
+                    for item in items {
+                        let transformed = transform(item);
+                        if tx.send(Ok(transformed)).is_err() {
+                            break; // Receiver dropped
+                        }
+                    }
+                }
+                Err(e) => {
+                    on_error(&e);
+                    let _ = tx.send(Err(e));
+                }
+            }
+        });
+
+        AsyncStream::new(rx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

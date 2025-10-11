@@ -197,8 +197,15 @@ impl GitGixService for GitGixRuntime {
             repo.raw().set_head(obj.id)?;
             // checkout files
             let tree = obj.peel_to_tree()?;
-            repo.raw()
-                .worktree()?
+            
+            // Validate worktree exists (defensive pattern from checkout.rs)
+            let worktree = repo.raw()
+                .worktree()
+                .ok_or_else(|| GitError::InvalidInput(
+                    "Cannot checkout in bare repository".to_string()
+                ))?;
+            
+            worktree
                 .checkout_builder()
                 .force(opts.force)
                 .progress(Discard)
@@ -214,10 +221,15 @@ impl GitGixService for GitGixRuntime {
             if opts.paths.is_empty() {
                 return Err(GitError::InvalidInput("no paths supplied to add()".into()));
             }
+            
+            // Get work_dir or fail for bare repos
+            let work_dir = repo.raw().work_dir()
+                .ok_or_else(|| GitError::InvalidInput(
+                    "Cannot add files in bare repository".to_string()
+                ))?;
+            
             for p in &opts.paths {
-                let rel = p
-                    .strip_prefix(repo.raw().work_dir().unwrap_or_else(|| Path::new("")))
-                    .unwrap_or(p);
+                let rel = p.strip_prefix(work_dir).unwrap_or(p);
                 if opts.update_only {
                     if index.entry_by_path(rel).is_none() {
                         continue;
@@ -311,9 +323,16 @@ impl GitGixService for GitGixRuntime {
                 branch.set_upstream(Some(("origin", opts.name.as_str())))?;
             }
             if opts.checkout {
+                // Validate not bare (defensive pattern from branch.rs:208)
+                if repo.raw().worktree().is_none() {
+                    return Err(GitError::InvalidInput(
+                        "Cannot checkout branch in bare repository".to_string(),
+                    ));
+                }
+                
                 repo.raw().set_head(target)?;
-                repo.raw()
-                    .worktree()?
+                let worktree = repo.raw().worktree().unwrap(); // Safe: checked above
+                worktree
                     .checkout_builder()
                     .force(opts.force)
                     .progress(Discard)
@@ -336,10 +355,16 @@ impl GitGixService for GitGixRuntime {
             let base = repo.raw().merge_base(ours, theirs_obj.id()?)?;
             
             if base == ours {
+                // Validate not bare (defensive pattern)
+                let worktree = repo.raw()
+                    .worktree()
+                    .ok_or_else(|| GitError::InvalidInput(
+                        "Cannot perform merge in bare repository".to_string()
+                    ))?;
+                
                 // Fast-forward merge
                 repo.raw().set_head(theirs_obj.id()?)?;
-                repo.raw()
-                    .worktree()?
+                worktree
                     .checkout_builder()
                     .progress(Discard)
                     .write(theirs_obj.peel_to_tree()?)?;
