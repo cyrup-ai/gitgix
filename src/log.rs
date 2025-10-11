@@ -72,8 +72,21 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
             max_count,
             since,
             until,
-            path: _,  // TODO: path filtering not yet implemented
+            path,
         } = opts;
+
+        // Normalize path if provided
+        let normalized_path = if let Some(ref p) = path {
+            Some(match normalize_path(&repo, p) {
+                Ok(normalized) => normalized,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            })
+        } else {
+            None
+        };
 
         // Create revision walker
         let head_id = match repo.head_id() {
@@ -130,6 +143,24 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
                                 }
                             }
 
+                            // Apply path filter
+                            if let Some(ref filter_path) = normalized_path {
+                                match commit_touches_path(&repo, &commit, filter_path) {
+                                    Ok(true) => {
+                                        // Path matches, include this commit
+                                    }
+                                    Ok(false) => {
+                                        // Path doesn't match, skip this commit
+                                        continue;
+                                    }
+                                    Err(e) => {
+                                        // Error checking path, send error and continue
+                                        let _ = tx.send(Err(e));
+                                        continue;
+                                    }
+                                }
+                            }
+
                             let author_sig = match commit.author() {
                                 Ok(sig) => sig,
                                 Err(_) => continue,
@@ -170,6 +201,127 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
     });
 
     AsyncStream::new(rx)
+}
+
+/// Normalize path to repo-relative format
+fn normalize_path(repo: &gix::Repository, path: &std::path::Path) -> GitResult<PathBuf> {
+    // Get repository workdir
+    let workdir = repo.workdir()
+        .ok_or_else(|| GitError::InvalidInput(
+            "Cannot filter by path in bare repository".to_string()
+        ))?;
+    
+    // Make path absolute if it's relative
+    let absolute_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| GitError::InvalidInput(format!("Cannot get current directory: {}", e)))?
+            .join(path)
+    };
+    
+    // Convert to repo-relative
+    let relative_path = absolute_path
+        .strip_prefix(workdir)
+        .map_err(|_| GitError::InvalidInput(
+            format!("Path {} is not within repository", path.display())
+        ))?;
+    
+    // Validate no escape attempts
+    if relative_path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(GitError::InvalidInput(
+            "Path cannot contain '..' components".to_string()
+        ));
+    }
+    
+    Ok(relative_path.to_path_buf())
+}
+
+/// Check if a change location matches the filter path
+fn change_matches_path(change_location: &gix::bstr::BStr, filter_path: &std::path::Path) -> bool {
+    // Convert Path to bytes for comparison
+    let filter_str = match filter_path.to_str() {
+        Some(s) => s,
+        None => return false, // Invalid UTF-8, can't match
+    };
+    let filter_bytes = filter_str.as_bytes();
+    
+    // Exact file match
+    if change_location == filter_bytes {
+        return true;
+    }
+    
+    // Directory prefix match
+    // Handle both "dir" and "dir/" formats
+    if filter_str.ends_with('/') {
+        // Already has trailing slash: "src/"
+        change_location.starts_with(filter_bytes)
+    } else {
+        // No trailing slash: "src" should match "src/file.rs" but not "src2/file.rs"
+        change_location.starts_with(filter_bytes) && 
+        change_location.len() > filter_bytes.len() &&
+        change_location[filter_bytes.len()] == b'/'
+    }
+}
+
+/// Check if a commit modifies the specified path
+fn commit_touches_path(
+    repo: &gix::Repository,
+    commit: &gix::Commit,
+    filter_path: &std::path::Path,
+) -> GitResult<bool> {
+    // Get commit's tree
+    let commit_tree = commit.tree()
+        .map_err(|e| GitError::Gix(Box::new(e)))?;
+    
+    // Get parent commits
+    let parent_ids: Vec<_> = commit.parent_ids().collect();
+    
+    // Root commit (no parents) - check if path exists in tree
+    if parent_ids.is_empty() {
+        return Ok(commit_tree.lookup_entry_by_path(filter_path)
+            .map_err(|e| GitError::Gix(Box::new(e)))?
+            .is_some());
+    }
+    
+    // Compare with each parent
+    for parent_id in parent_ids {
+        let parent_obj = repo.find_object(parent_id.detach())
+            .map_err(|e| GitError::Gix(Box::new(e)))?;
+        let parent_commit = parent_obj.try_into_commit()
+            .map_err(|e| GitError::Gix(Box::new(e)))?;
+        let parent_tree = parent_commit.tree()
+            .map_err(|e| GitError::Gix(Box::new(e)))?;
+        
+        // Diff commit tree against parent tree
+        let mut touched = false;
+        let mut diff_platform = commit_tree.changes()
+            .map_err(|e| GitError::Gix(Box::new(e)))?;
+        
+        diff_platform.for_each_to_obtain_tree(&parent_tree, |change| {
+            use gix::object::tree::diff::{Change, Action};
+            
+            let location = match change {
+                Change::Addition { location, .. } => location,
+                Change::Deletion { location, .. } => location,
+                Change::Modification { location, .. } => location,
+                Change::Rewrite { location, .. } => location,
+            };
+            
+            if change_matches_path(location, filter_path) {
+                touched = true;
+                Ok::<Action, std::convert::Infallible>(Action::Cancel) // Early exit, we found a match
+            } else {
+                Ok::<Action, std::convert::Infallible>(Action::Continue)
+            }
+        }).map_err(|e| GitError::Gix(Box::new(e)))?;
+        
+        if touched {
+            return Ok(true);
+        }
+    }
+    
+    Ok(false)
 }
 
 #[cfg(test)]

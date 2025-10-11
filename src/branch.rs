@@ -5,6 +5,10 @@
 
 use crate::async_task::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
+use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
+use gix::refs::{FullName, Target};
+use std::borrow::Cow;
+use std::io::Write;
 
 /// Options for `branch` operation with builder pattern.
 #[derive(Debug, Clone)]
@@ -54,16 +58,43 @@ impl BranchOpts {
     }
 }
 
+/// Parse remote branch specification into (remote_name, branch_name)
+///
+/// Handles formats:
+/// - "refs/remotes/origin/main" -> Some(("origin", "main"))
+/// - "origin/feature" -> Some(("origin", "feature"))
+/// - "main" -> None (local branch)
+fn parse_remote_branch(spec: &str) -> Option<(String, String)> {
+    // Handle full remote ref: refs/remotes/<remote>/<branch>
+    if let Some(stripped) = spec.strip_prefix("refs/remotes/") {
+        let parts: Vec<&str> = stripped.splitn(2, '/').collect();
+        if parts.len() == 2 {
+            return Some((parts[0].to_string(), parts[1].to_string()));
+        }
+    }
+
+    // Handle short form: <remote>/<branch>
+    // Exclude refs/* to avoid matching local refs
+    if !spec.starts_with("refs/") && spec.contains('/') {
+        let parts: Vec<&str> = spec.splitn(2, '/').collect();
+        if parts.len() == 2 {
+            return Some((parts[0].to_string(), parts[1].to_string()));
+        }
+    }
+
+    None
+}
+
 /// Execute branch operation with the given options.
 pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
-    let repo = repo.clone_inner();
+    let mut repo = repo.clone_inner();
     AsyncTask::spawn(move || {
         let BranchOpts {
             name,
             start_point,
             force,
-            checkout: _,
-            track: _,
+            checkout,
+            track,
         } = opts;
 
         // Validate branch name
@@ -115,6 +146,95 @@ pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
             constraint,
             message,
         ).map_err(|e| GitError::Gix(e.into()))?;
+
+        // Handle track option
+        if track {
+            if let Some((remote_name, remote_branch)) = parse_remote_branch(&start_point) {
+                // Get mutable config snapshot
+                let mut config = repo.config_snapshot_mut();
+
+                // Create branch section with branch name as subsection
+                use gix::bstr::ByteSlice;
+                use gix::config::parse::section::ValueName;
+                
+                let mut section = config
+                    .new_section("branch", Some(Cow::Owned(name.clone().into())))
+                    .map_err(|e| GitError::Gix(Box::new(e)))?;
+
+                // Set branch.<name>.remote = <remote_name>
+                let remote_key = ValueName::try_from("remote")
+                    .map_err(|e| GitError::Gix(Box::new(e)))?;
+                section.push(remote_key, Some(remote_name.as_bytes().as_bstr()));
+
+                // Set branch.<name>.merge = refs/heads/<remote_branch>
+                let merge_key = ValueName::try_from("merge")
+                    .map_err(|e| GitError::Gix(Box::new(e)))?;
+                let merge_ref = format!("refs/heads/{}", remote_branch);
+                section.push(merge_key, Some(merge_ref.as_bytes().as_bstr()));
+
+                // Write config to .git/config file
+                let config_path = config
+                    .meta()
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| {
+                        GitError::InvalidInput("No config file path available".to_string())
+                    })?;
+
+                let mut config_file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(config_path)
+                    .map_err(GitError::Io)?;
+
+                config_file
+                    .write_all(config.detect_newline_style())
+                    .map_err(GitError::Io)?;
+
+                config
+                    .write_to_filter(&mut config_file, |s| {
+                        s.meta().source == gix::config::Source::Local
+                    })
+                    .map_err(|e| GitError::Gix(Box::new(e)))?;
+
+                // Commit changes to repository instance
+                config.commit().map_err(|e| GitError::Gix(Box::new(e)))?;
+            }
+        }
+
+        // Handle checkout option
+        if checkout {
+            // Validate not a bare repository
+            if repo.worktree().is_none() {
+                return Err(GitError::InvalidInput(
+                    "Cannot checkout branch in bare repository".to_string(),
+                ));
+            }
+
+            // Update HEAD to point symbolically to new branch
+            let head: FullName = "HEAD"
+                .try_into()
+                .map_err(|e| GitError::Gix(Box::new(e)))?;
+            let branch_full: FullName = branch_ref
+                .as_str()
+                .try_into()
+                .map_err(|e| GitError::Gix(Box::new(e)))?;
+
+            repo.edit_reference(RefEdit {
+                change: Change::Update {
+                    log: LogChange {
+                        mode: RefLog::AndReference,
+                        force_create_reflog: false,
+                        message: format!("checkout: moving to {}", name).into(),
+                    },
+                    expected: PreviousValue::Any,
+                    new: Target::Symbolic(branch_full),
+                },
+                name: head,
+                deref: false,
+            })
+            .map_err(|e| GitError::Gix(e.into()))?;
+        }
 
         Ok(())
     })

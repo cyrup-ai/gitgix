@@ -122,12 +122,43 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
         }
 
         // Get current index
-        let mut index = repo.index()
+        let index = repo.open_index()
             .map_err(|e| GitError::Gix(e.into()))?;
 
-        // Write index as tree object
-        let tree_id = index.write_tree()
-            .map_err(|e| GitError::Gix(e.into()))?;
+        // Create tree editor to build hierarchical tree structure
+        let mut editor = gix::objs::tree::Editor::new(
+            gix::objs::Tree::empty(),
+            &repo.objects,
+            repo.object_hash()
+        );
+
+        // Add each index entry with path components to build hierarchy
+        for entry in index.entries() {
+            if let Some(tree_mode) = entry.mode.to_tree_entry_mode() {
+                let path = entry.path(&index);
+                // Split path into components for hierarchical tree building
+                let components: Vec<&gix::bstr::BStr> = path
+                    .split(|&b| b == b'/')
+                    .map(|component| component.as_ref())
+                    .collect();
+
+                // Convert tree::EntryMode to EntryKind
+                let kind = tree_mode.kind();
+
+                editor.upsert(components, kind, entry.id)
+                    .map_err(|e| GitError::Gix(Box::new(e)))?;
+            }
+        }
+
+        // Write all tree objects and get root tree ID
+        let tree_id = editor.write(|tree| {
+            repo.write_object(tree)
+                .map(|id| id.detach())
+                .map_err(|e| GitError::Gix(Box::new(e)))
+        }).map_err(|e| match e {
+            GitError::Gix(inner) => GitError::Gix(inner),
+            _ => GitError::Gix(Box::new(e)),
+        })?;
 
         // Get current HEAD commit (if any) for parent
         let head_commit = repo.head_id().ok();

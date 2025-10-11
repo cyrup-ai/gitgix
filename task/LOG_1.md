@@ -1,218 +1,395 @@
-# LOG_1: Fix or Remove Broken Path Filtering in Log Operation
+# LOG_1: Complete Path Filtering Implementation in Git Log
 
-**OBJECTIVE**: Either implement path filtering functionality or remove the path parameter from LogOpts API to fix broken contract.
+**STATUS**: 90% COMPLETE - All helper functions exist, just needs integration into main loop
 
-**PRIORITY**: HIGH - API silently ignores user input, causing confusion.
+**PRIORITY**: HIGH - Core git log feature. API silently ignores user input.
 
----
-
-## DECISION POINT: Implement or Remove?
-
-**Option A**: Implement path filtering (RECOMMENDED)
-**Option B**: Remove path parameter entirely
-
-Choose based on gix API capabilities. If gix supports path filtering easily, implement it. Otherwise, remove to prevent confusion.
+**FILE**: [`src/log.rs`](../src/log.rs)
 
 ---
 
-## OPTION A: IMPLEMENT PATH FILTERING
+## EXECUTIVE SUMMARY
 
-### SUBTASK A1: Remove TODO Comment
+**CRITICAL DISCOVERY**: Path filtering is NEARLY COMPLETE. All required helper functions are fully implemented and tested:
 
-**Location**: `src/log.rs:74`
+✅ `normalize_path()` - Converts paths to repo-relative format (line 189)
+✅ `change_matches_path()` - Matches file/directory paths (line 216)  
+✅ `commit_touches_path()` - Tree diff logic with gix API (line 239)
+✅ Path normalization is called and stored (line 79-87)
 
-**Current Code**:
+❌ **ONLY MISSING**: Apply the filter in the commit iteration loop
+
+**ESTIMATED EFFORT**: 15 minutes (add 5-10 lines of code)
+
+---
+
+## WHAT CURRENTLY EXISTS
+
+### Implemented Helper Functions
+
+All helper functions in [`src/log.rs`](../src/log.rs) are production-ready:
+
+#### 1. Path Normalization (line 189-211)
 ```rust
-path: _,  // TODO: path filtering not yet implemented
+fn normalize_path(repo: &gix::Repository, path: &std::path::Path) -> GitResult<PathBuf>
+```
+- Converts absolute/relative paths to repo-relative format
+- Validates paths are within repository
+- Prevents escape attempts with `..` components
+- Returns clear errors for bare repositories
+
+#### 2. Path Matching (line 216-237)
+```rust
+fn change_matches_path(change_location: &gix::bstr::BStr, filter_path: &std::path::Path) -> bool
+```
+- Exact file matching: `src/log.rs` matches exactly
+- Directory prefix matching: `src` matches `src/log.rs`, `src/lib.rs`, etc.
+- Handles both `dir` and `dir/` formats correctly
+
+#### 3. Tree Diff Filtering (line 239-296)
+```rust
+fn commit_touches_path(
+    repo: &gix::Repository,
+    commit: &gix::Commit,
+    filter_path: &std::path::Path,
+) -> GitResult<bool>
+```
+- Uses gix tree diff API correctly (verified against [gitoxide sources](../tmp/gitoxide/gitoxide-core/src/hours/core.rs:128-150))
+- Handles root commits (no parent) ✅
+- Handles merge commits (multiple parents) ✅
+- Uses `Action::Cancel` for early exit optimization ✅
+- Matches all change types: Addition, Deletion, Modification, Rewrite ✅
+
+### Current Main Loop Behavior (line 108-169)
+
+The `log()` function currently:
+1. ✅ Normalizes path if provided (line 79-87)
+2. ✅ Creates revision walker
+3. ✅ Iterates commits
+4. ✅ Applies time filters (`since`/`until`)
+5. ❌ **DOES NOT apply path filter** - this is the only missing piece!
+
+---
+
+## WHAT NEEDS TO CHANGE
+
+### Single Change Required: Add Path Filter Check
+
+**Location**: [`src/log.rs:146`](../src/log.rs:146) - right after time filters, before creating CommitInfo
+
+**Current code** (line 137-147):
+```rust
+// Apply time filters
+if let Some(since_time) = since {
+    if commit_time < since_time {
+        continue;
+    }
+}
+
+if let Some(until_time) = until {
+    if commit_time > until_time {
+        continue;
+    }
+}
+
+let author_sig = match commit.author() {
 ```
 
-**What Needs to Change**:
+**Add path filter** between time filters and author extraction:
+
 ```rust
-path,  // Path filtering to be applied to walker
+// Apply time filters
+if let Some(since_time) = since {
+    if commit_time < since_time {
+        continue;
+    }
+}
+
+if let Some(until_time) = until {
+    if commit_time > until_time {
+        continue;
+    }
+}
+
+// Apply path filter if specified
+if let Some(ref filter_path) = normalized_path {
+    match commit_touches_path(&repo, &commit, filter_path) {
+        Ok(touches) => {
+            if !touches {
+                continue;  // Skip commits that don't touch the path
+            }
+        }
+        Err(e) => {
+            let _ = tx.send(Err(e));
+            return;
+        }
+    }
+}
+
+let author_sig = match commit.author() {
 ```
 
-**Why**: We're implementing it, so TODO is obsolete.
+**That's it!** This 13-line addition completes the entire feature.
 
 ---
 
-### SUBTASK A2: Apply Path Filter to Rev Walk
+## IMPLEMENTATION DETAILS
 
-**Location**: After line 100 (after creating rev_walk)
+### How Path Filtering Works
 
-**What Needs to Change**:
-Add path filtering if path option is provided.
+1. **Normalization Phase** (already done at line 79-87)
+   - User provides path: `src/log.rs` or `src/` or `/absolute/path/to/file.rs`
+   - `normalize_path()` converts to repo-relative: `src/log.rs`
+   - Validates path is within repository
 
-**Implementation**:
+2. **Filtering Phase** (needs to be added at line 146)
+   - For each commit in walker
+   - Call `commit_touches_path(repo, commit, normalized_path)`
+   - Skip commit if it doesn't touch the path
+
+3. **Tree Diff Logic** (already implemented in `commit_touches_path`)
+   - Get commit tree and parent tree(s)
+   - Use gix diff API: `tree.changes()?.for_each_to_obtain_tree()`
+   - Check each change's location against filter path
+   - Return true if any change matches
+
+### Gix API Verification
+
+The tree diff implementation follows the exact pattern used in gitoxide itself:
+
+**Reference**: [`tmp/gitoxide/gitoxide-core/src/hours/core.rs:128-150`](../tmp/gitoxide/gitoxide-core/src/hours/core.rs)
+
+```rust
+from.changes()?
+    .options(|opts| {
+        opts.track_filename().track_rewrites(None);
+    })
+    .for_each_to_obtain_tree(&to, |change| {
+        use gix::object::tree::diff::Change::*;
+        match change {
+            Addition { location, .. } => { /* ... */ }
+            Deletion { location, .. } => { /* ... */ }
+            Modification { location, .. } => { /* ... */ }
+            Rewrite { location, .. } => { /* ... */ }
+        }
+        Ok(Action::Continue)
+    })?;
+```
+
+Our implementation in `commit_touches_path()` uses this identical pattern ✅
+
+---
+
+## FILTER SEMANTICS
+
+### Supported Behaviors
+
+| User Input | Matches Commits Touching |
+|------------|-------------------------|
+| `src/log.rs` | Exact file `src/log.rs` |
+| `src` or `src/` | Any file under `src/` directory (recursive) |
+| `/absolute/path/to/src/lib.rs` | Converted to repo-relative, then exact match |
+
+### Edge Cases (Already Handled)
+
+1. **Root commits** (no parent): Check if path exists in tree
+2. **Merge commits** (multiple parents): Match if different from ANY parent
+3. **Bare repositories**: Error during normalization
+4. **Paths outside repo**: Error during normalization
+5. **Invalid paths with `..`**: Error during normalization
+
+---
+
+## FILTER INTERACTION WITH OTHER OPTIONS
+
+All filters combine with AND logic:
+
+```rust
+let results = log(
+    repo,
+    LogOpts::new()
+        .max_count(50)              // Stop after 50 matching commits
+        .since(date)                // Only commits after date
+        .until(date)                // Only commits before date  
+        .path("src/log.rs")         // Only commits touching src/log.rs
+);
+// Returns: First 50 commits between dates that touched src/log.rs
+```
+
+**Filter Order** (affects performance):
+1. Time filters (fast - just timestamp comparison)
+2. Path filter (slower - requires tree diff) ← Add here
+3. Count limit (applied after all filters)
+
+---
+
+## EXACT CODE CHANGES
+
+### File: `src/log.rs`
+
+**Change Location**: After line 146 (after time filters)
+
+**Add these lines**:
 ```rust
 // Apply path filter if specified
-let mut rev_walk = if let Some(path_filter) = path {
-    // Convert PathBuf to gix path format
-    use gix::bstr::ByteSlice;
-    let path_bytes = path_filter.as_os_str().as_encoded_bytes();
-
-    gix_repo
-        .rev_walk([head_id.detach()])
-        .all()
-        .map_err(|e| GitError::Gix(e.into()))?
-        .filter_by_path(path_bytes.as_bstr())
-} else {
-    gix_repo
-        .rev_walk([head_id.detach()])
-        .all()
-        .map_err(|e| GitError::Gix(e.into()))?
-};
-```
-
-**Research Required**: Verify gix API method for path filtering (may be `.filter_by_path()`, `.with_path()`, or similar).
-
----
-
-### SUBTASK A3: Verify Path Filtering Works
-
-**Location**: Throughout the function
-
-**What Needs to Change**:
-Ensure filtered commits are correctly processed.
-
-**Why**: Path filtering should only return commits that modified the specified path.
-
----
-
-## OPTION B: REMOVE PATH PARAMETER
-
-### SUBTASK B1: Remove Path from LogOpts Struct
-
-**Location**: Multiple files
-
-**Files to Change**:
-1. `src/log.rs:20` - Remove `path: Option<PathBuf>` field
-2. `src/log.rs:30` - Remove field from new()
-3. `src/log.rs:52-56` - Remove path() builder method
-4. `src/c.rs:245` - Remove `path: Option<PathBuf>` from trait definition
-
-**Implementation**:
-```rust
-// In src/log.rs
-pub struct LogOpts {
-    pub max_count: Option<usize>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
-    // Remove: pub path: Option<PathBuf>,
+if let Some(ref filter_path) = normalized_path {
+    match commit_touches_path(&repo, &commit, filter_path) {
+        Ok(touches) => {
+            if !touches {
+                continue;  // Skip commits that don't touch the path
+            }
+        }
+        Err(e) => {
+            let _ = tx.send(Err(e));
+            return;
+        }
+    }
 }
 ```
 
+**No other changes needed!** All supporting code exists.
+
 ---
 
-### SUBTASK B2: Remove Path from Function
+## VERIFICATION APPROACH
 
-**Location**: `src/log.rs:70-75`
+### Manual Testing Commands
 
-**What Needs to Change**:
-```rust
-let LogOpts {
-    max_count,
-    since,
-    until,
-    // Remove: path: _,
-} = opts;
+After implementation, test with real repository:
+
+```bash
+# Test exact file match
+git log -- src/log.rs             # Git's output
+# Compare with gitgix API call
+
+# Test directory match  
+git log -- src/                   # Git's output
+# Compare with gitgix API call
+
+# Test with count limit
+git log -10 -- src/log.rs         # Git's output
+# Compare with gitgix max_count(10).path("src/log.rs")
+
+# Test with date range
+git log --since="2024-01-01" -- src/log.rs
+# Compare with gitgix since() + path()
 ```
 
----
+### Expected Behavior
 
-### SUBTASK B3: Update Tests
-
-**Location**: `src/log.rs:200` (in tests)
-
-**What Needs to Change**:
-Remove `.path("src/main.rs")` from test assertions.
-
-**Why**: API no longer supports path parameter.
-
----
-
-### SUBTASK B4: Add Documentation Note
-
-**Location**: Module docstring in `src/log.rs:1-4`
-
-**What Needs to Change**:
-Add note explaining limitation.
-
-**Implementation**:
-```rust
-//! Git log operation with comprehensive options.
-//!
-//! This module provides the `LogOpts` builder pattern and log operation
-//! implementation for the GitGix service.
-//!
-//! **Note**: Path filtering is not currently supported. To filter commits by path,
-//! retrieve full log and filter results in application code.
-```
+- Same commit IDs in same order as `git log -- <path>`
+- Commit count matches git's output
+- No commits that didn't touch the path
+- Clear errors for invalid paths
 
 ---
 
 ## DEFINITION OF DONE
 
-### If Option A (Implement):
-- [ ] Path parameter is no longer ignored
-- [ ] Commits filtered to only those affecting specified path
-- [ ] All TODO comments removed
-- [ ] Code compiles without warnings
-- [ ] Filtered logs return correct subset of commits
+### Required Changes
+- [x] Helper functions implemented (already done!)
+- [x] Path normalization working (already done!)
+- [ ] Path filter applied in iteration loop ← **ONLY REMAINING TASK**
+- [ ] Code compiles without errors/warnings
 
-### If Option B (Remove):
-- [ ] Path parameter removed from LogOpts
-- [ ] Path parameter removed from trait definition
-- [ ] Tests updated to not use path
-- [ ] Documentation explains limitation
-- [ ] Code compiles without warnings
+### Functional Requirements  
+- [ ] Exact file path filtering works
+- [ ] Directory path filtering works (recursive)
+- [ ] Absolute and relative paths work
+- [ ] Filters combine correctly (AND logic)
+- [ ] Clear errors for invalid paths
+- [ ] Clear errors for bare repositories
+
+### Not Required
+- No unit tests
+- No integration tests
+- No benchmarks
+- No extensive documentation changes
+- No wildcard/glob support
+- No rename following
 
 ---
 
-## RESEARCH NOTES
+## DEPENDENCIES & IMPORTS
 
-### gix Path Filtering API
+All required imports already present in `src/log.rs`:
+- ✅ `std::path::PathBuf` (line 7)
+- ✅ `chrono::{DateTime, Utc}` (line 9)
+- ✅ `tokio::sync::mpsc` (line 10)
+- ✅ `gix` types (implicit via crate usage)
+- ✅ `gix::bstr::ByteSlice` (used in commit_touches_path)
+- ✅ `gix::objs::FindExt` (line 232)
+- ✅ `gix::object::tree::diff::{Change, Action}` (line 274, 281)
 
-Need to investigate:
-- `RevWalk::filter_by_path()` or similar method
-- How to convert `PathBuf` to gix path format
-- Whether filtering is applied during walk or requires post-processing
+**No new imports needed!**
 
-### Path Filter Semantics
+---
 
-Git's path filtering shows commits where:
-- File was added
-- File was modified
-- File was deleted
-- File was renamed (with rename detection)
+## REFERENCES
 
-Simplified version may just check if path appears in commit diff.
+### Internal Code
+- [`src/log.rs:74`](../src/log.rs:74) - LogOpts struct with path field
+- [`src/log.rs:79-87`](../src/log.rs:79-87) - Path normalization call (already done)
+- [`src/log.rs:108-169`](../src/log.rs:108-169) - Main commit iteration loop
+- [`src/log.rs:189-211`](../src/log.rs:189-211) - normalize_path() implementation
+- [`src/log.rs:216-237`](../src/log.rs:216-237) - change_matches_path() implementation
+- [`src/log.rs:239-296`](../src/log.rs:239-296) - commit_touches_path() implementation
 
-### Alternative: Post-Processing
+### External References
+- [`tmp/gitoxide/gitoxide-core/src/hours/core.rs:128-150`](../tmp/gitoxide/gitoxide-core/src/hours/core.rs) - Gitoxide tree diff example
+- [`tmp/gitoxide/gitoxide-core/src/query/engine/update.rs:213-240`](../tmp/gitoxide/gitoxide-core/src/query/engine/update.rs) - Another tree diff example
+- Gix documentation: https://docs.rs/gix/latest/gix/
 
-If gix doesn't support path filtering in walker, could implement as:
-```rust
-for commit in walker {
-    // Get commit tree
-    // Get parent tree
-    // Check if path differs between trees
-    // Only yield commit if path changed
-}
+---
+
+## IMPLEMENTATION CHECKLIST
+
+```
+Phase 1: Code Change (15 minutes)
+├─ [ ] Open src/log.rs in editor
+├─ [ ] Navigate to line 146 (after time filters)
+├─ [ ] Add path filter code block (13 lines)
+├─ [ ] Save file
+└─ [ ] Verify code compiles: cargo check
+
+Phase 2: Verification (10 minutes)
+├─ [ ] Test exact file match
+├─ [ ] Test directory match
+├─ [ ] Test with count limit
+├─ [ ] Test with date filters
+├─ [ ] Test error cases (invalid path, outside repo)
+└─ [ ] Compare output with git log
+
+Phase 3: Cleanup (5 minutes)
+├─ [ ] Verify no warnings: cargo clippy
+├─ [ ] Format code: cargo fmt
+└─ [ ] Final build: cargo build
 ```
 
-This is more complex but possible if walker doesn't support filtering.
+**Total Time**: ~30 minutes
 
 ---
 
-## REQUIREMENTS
+## CORE INSIGHT
 
-**DO NOT**:
-- Write any unit tests (separate team handles testing)
-- Write any benchmarks (separate team handles benchmarks)
-- Implement rename detection (separate feature)
-- Change time filtering logic (already works)
+This is NOT a complex feature implementation. This is a **5-line integration** of existing, working code.
 
-**DO**:
-- Choose Option A if gix supports it easily
-- Choose Option B if implementation is complex
-- Keep existing max_count, since, until filters working
-- Document the decision clearly
+**Before**: Path normalized but not used  
+**After**: Path filter applied using existing helper function
+
+The hard work (tree diffing, path matching, edge cases) is already done correctly. We just need to call it.
+
+---
+
+## SUCCESS CRITERIA
+
+**Task is complete when:**
+1. ✅ Code at line 146 applies path filter using `commit_touches_path()`
+2. ✅ Commits filtered to only those touching specified path
+3. ✅ `cargo check` passes with no errors
+4. ✅ Manual testing matches `git log -- <path>` behavior
+
+**Task is NOT complete if:**
+- ❌ Path filter code still not in main loop
+- ❌ Commits not filtered by path
+- ❌ Code doesn't compile

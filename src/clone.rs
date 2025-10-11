@@ -3,10 +3,12 @@
 //! This module provides the `CloneOpts` builder pattern and clone operation
 //! implementation for the GitGix service.
 
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use gix::progress::Discard;
+use gix::remote;
 
 use crate::async_task::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
@@ -59,10 +61,19 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
         let CloneOpts {
             url,
             destination,
-            shallow: _,
-            branch: _,
-            bare: _,
+            shallow,
+            branch,
+            bare,
         } = opts;
+
+        // Validate shallow depth if provided
+        if let Some(depth) = shallow {
+            if depth == 0 {
+                return Err(GitError::InvalidInput(
+                    "Shallow clone depth must be greater than 0".to_string()
+                ));
+            }
+        }
 
         // Check if destination exists
         if destination.exists() {
@@ -79,15 +90,38 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
         // Prepare clone operation
         let mut prepare = gix::prepare_clone(parsed_url, &destination).map_err(GitError::from)?;
 
-        // Execute fetch and checkout (gix 0.73 API)
-        let (mut prepare_checkout, _outcome) = prepare
-            .fetch_then_checkout(Discard, &AtomicBool::new(false))
-            .map_err(|e| GitError::Gix(Box::new(e)))?;
+        // Configure shallow clone if requested
+        if let Some(depth) = shallow {
+            let depth_value = NonZeroU32::new(depth)
+                .ok_or_else(|| GitError::InvalidInput("Shallow depth must be greater than 0".to_string()))?;
+            prepare = prepare.with_shallow(remote::fetch::Shallow::DepthAtRemote(depth_value));
+        }
 
-        // Complete checkout to get repository
-        let (repo, _outcome) = prepare_checkout
-            .main_worktree(Discard, &AtomicBool::new(false))
-            .map_err(|e| GitError::Gix(Box::new(e)))?;
+        // Configure specific branch if requested
+        if let Some(ref branch_name) = branch {
+            prepare = prepare
+                .with_ref_name(Some(branch_name.as_str()))
+                .map_err(|e| GitError::Gix(Box::new(e)))?;
+        }
+
+        // Execute fetch with appropriate method based on bare flag
+        let repo = if bare {
+            // Bare clone: fetch only, no working tree
+            let (repo, _outcome) = prepare
+                .fetch_only(Discard, &AtomicBool::new(false))
+                .map_err(|e| GitError::Gix(Box::new(e)))?;
+            repo
+        } else {
+            // Full clone: fetch and checkout working tree
+            let (mut prepare_checkout, _outcome) = prepare
+                .fetch_then_checkout(Discard, &AtomicBool::new(false))
+                .map_err(|e| GitError::Gix(Box::new(e)))?;
+
+            let (repo, _outcome) = prepare_checkout
+                .main_worktree(Discard, &AtomicBool::new(false))
+                .map_err(|e| GitError::Gix(Box::new(e)))?;
+            repo
+        };
 
         Ok(RepoHandle::new(repo))
     })

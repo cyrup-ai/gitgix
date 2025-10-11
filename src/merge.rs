@@ -64,8 +64,8 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
         let MergeOpts {
             theirs,
             no_ff,
-            squash: _,
-            commit: _,
+            squash,
+            commit,
         } = opts;
 
         // Resolve the target reference
@@ -91,68 +91,35 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             return Ok(MergeOutcome::AlreadyUpToDate);
         }
 
-        // Check if their commit is an ancestor of ours (already merged)
-        // Note: Simplified implementation - proper merge base checking would be needed
-        let _our_commit = repo
-            .find_object(our_commit_id)
-            .map_err(|e| GitError::Gix(e.into()))?
-            .into_commit();
-
-        let _their_commit = repo
-            .find_object(their_commit_id)
-            .map_err(|e| GitError::Gix(e.into()))?
-            .into_commit();
-
-        // Simple merge base calculation (simplified)
-        // In a full implementation, this would use proper merge-base algorithm
         let their_commit_id_detached = their_commit_id.detach();
-        let can_fast_forward = is_ancestor(&repo, their_commit_id_detached, our_commit_id)?;
-        let their_is_ancestor = is_ancestor(&repo, our_commit_id, their_commit_id_detached)?;
 
-        if their_is_ancestor {
+        // Use merge_base to determine commit relationships
+        let merge_base = repo
+            .merge_base(our_commit_id, their_commit_id_detached)
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // Case 1: Their commit is the merge base (they're already in our history)
+        if merge_base.detach() == their_commit_id_detached {
             return Ok(MergeOutcome::AlreadyUpToDate);
         }
 
-        if can_fast_forward && !no_ff {
-            // Perform fast-forward merge
+        // Case 2: Our commit is the merge base (we can fast-forward to them)
+        if merge_base.detach() == our_commit_id && !no_ff {
             fast_forward_merge(&repo, their_commit_id_detached)?;
-            Ok(MergeOutcome::FastForward(their_commit_id_detached))
-        } else {
-            // Create merge commit
-            let merge_commit_id =
-                create_merge_commit(&repo, our_commit_id, their_commit_id_detached, &theirs)?;
-            Ok(MergeOutcome::MergeCommit(merge_commit_id))
+            return Ok(MergeOutcome::FastForward(their_commit_id_detached));
         }
-    })
-}
 
-/// Check if `ancestor` is an ancestor of `descendant`.
-///
-/// Returns true if starting from `descendant` and traversing parent links
-/// backwards through the commit graph, we can reach `ancestor`.
-/// Every commit is considered its own ancestor.
-fn is_ancestor(repo: &gix::Repository, ancestor: CommitId, descendant: CommitId) -> GitResult<bool> {
-    // Fast path: every commit is its own ancestor
-    if ancestor == descendant {
-        return Ok(true);
-    }
-    
-    // Create a revision walker starting from descendant
-    let rev_walk = repo
-        .rev_walk([descendant])
-        .all()
-        .map_err(|e| GitError::Gix(e.into()))?;
-    
-    // Traverse all commits reachable from descendant
-    for commit_result in rev_walk {
-        let info = commit_result.map_err(|e| GitError::Gix(e.into()))?;
-        if info.id == ancestor {
-            return Ok(true);
-        }
-    }
-    
-    // Ancestor not found in descendant's history
-    Ok(false)
+        // Case 3: Diverged history - create merge commit
+        let merge_commit_id = create_merge_commit(
+            &repo,
+            our_commit_id,
+            their_commit_id_detached,
+            &theirs,
+            squash,
+            commit,
+        )?;
+        Ok(MergeOutcome::MergeCommit(merge_commit_id))
+    })
 }
 
 /// Perform a fast-forward merge by updating HEAD to the target commit.
@@ -173,36 +140,105 @@ fn create_merge_commit(
     our_commit: CommitId,
     their_commit: CommitId,
     their_name: &str,
+    squash: bool,
+    commit: bool,
 ) -> GitResult<CommitId> {
-    // For a full implementation, this would:
-    // 1. Perform a 3-way merge of the trees
-    // 2. Handle conflicts if any
-    // 3. Create a new tree object
-    // 4. Create a commit with both parents
+    // Step 1: Get merge options from repository config
+    let tree_merge_opts = repo
+        .tree_merge_options()
+        .map_err(|e| GitError::Gix(e.into()))?;
 
-    // Simplified implementation: create a merge commit with their tree
-    let their_commit_obj = repo
-        .find_object(their_commit)
-        .map_err(|e| GitError::Gix(e.into()))?
-        .try_into_commit()
-        .map_err(|_| GitError::InvalidInput("Not a commit".to_string()))?;
+    let commit_merge_opts: gix::merge::commit::Options = tree_merge_opts.into();
 
-    let tree_id = their_commit_obj
-        .tree_id()
-        .map_err(|e| GitError::Gix(e.into()))?
-        .detach();
+    // Step 2: Set up labels for conflict markers
+    use gix::merge::blob::builtin_driver::text::Labels;
+    let labels = Labels {
+        ancestor: None,
+        current: Some("HEAD".into()),
+        other: Some(their_name.into()),
+    };
 
-    // Create merge commit message
-    let message = format!("Merge '{}'", their_name);
+    // Step 3: Perform the merge using gix
+    let mut merge_outcome = repo
+        .merge_commits(our_commit, their_commit, labels, commit_merge_opts)
+        .map_err(|e| GitError::Gix(e.into()))?;
 
-    // Create the merge commit - commit() updates HEAD automatically
-    let merge_commit_id = repo
-        .commit(
-            "HEAD",
-            &message,
-            tree_id,
-            [our_commit, their_commit],
+    // Step 4: Check for unresolved conflicts
+    use gix::merge::tree::TreatAsUnresolved;
+    if merge_outcome
+        .tree_merge
+        .has_unresolved_conflicts(TreatAsUnresolved::default())
+    {
+        return Err(GitError::MergeConflict(
+            "Merge has conflicts that must be resolved manually".to_string(),
+        ));
+    }
+
+    // Step 5: Write the merged tree to ODB
+    let merged_tree_id = merge_outcome
+        .tree_merge
+        .tree
+        .write()
+        .map_err(|e| GitError::Gix(e.into()))?;
+
+    // Step 6: Handle commit option
+    if !commit {
+        // Prepare merge without committing
+        // This updates the index and worktree but doesn't create a commit
+        
+        // 6a. Create index from merged tree using gix's public API
+        let mut index = repo
+            .index_from_tree(&merged_tree_id)
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // 6b. Get checkout options
+        let opts = repo
+            .checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // 6c. Checkout merged tree to worktree
+        let workdir = repo.workdir().ok_or_else(|| {
+            GitError::InvalidInput("Cannot merge in bare repository".to_string())
+        })?;
+
+        gix::worktree::state::checkout(
+            &mut index,
+            workdir,
+            repo.objects
+                .clone()
+                .into_arc()
+                .map_err(|e| GitError::Gix(e.into()))?,
+            &gix::progress::Discard,
+            &gix::progress::Discard,
+            &std::sync::atomic::AtomicBool::new(false),
+            opts,
         )
+        .map_err(|e| GitError::Gix(e.into()))?;
+
+        // 6d. Write MERGE_HEAD to mark merge in progress
+        let merge_head_path = repo.path().join("MERGE_HEAD");
+        std::fs::write(&merge_head_path, format!("{}\n", their_commit))
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // 6e. Write index to disk
+        index
+            .write(Default::default())
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // Return our_commit since HEAD doesn't move (merge prepared but not committed)
+        return Ok(our_commit);
+    }
+
+    // Step 7: Create commit with appropriate parents
+    let message = format!("Merge '{}'", their_name);
+    let parents = if squash {
+        vec![our_commit]
+    } else {
+        vec![our_commit, their_commit]
+    };
+
+    let merge_commit_id = repo
+        .commit("HEAD", &message, merged_tree_id, parents)
         .map_err(|e| GitError::Gix(e.into()))?;
 
     Ok(merge_commit_id.detach())
