@@ -2,7 +2,7 @@
 
 ## OBJECTIVE
 
-Implement the `amend` and `all` options in [`src/commit.rs`](../src/commit.rs) that are currently ignored. These are core git commit features that users expect to work.
+Implement the `amend` and `all` options in [`src/git/commit.rs`](../src/commit.rs) that are currently ignored. These are core git commit features that users expect to work.
 
 ## PRIORITY
 
@@ -10,7 +10,7 @@ Implement the `amend` and `all` options in [`src/commit.rs`](../src/commit.rs) t
 
 ## CURRENT STATE
 
-**File:** [`src/commit.rs:113-117`](../src/commit.rs)
+**File:** [`src/git/commit.rs:113-117`](../src/commit.rs)
 
 ```rust
 let CommitOpts {

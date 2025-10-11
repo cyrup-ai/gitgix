@@ -1,9 +1,9 @@
 //! GitHub File creation/update operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::repos::FileUpdateResponse;
-use octocrab::params::repos::{CreateFile, FileUpdate};
+use octocrab::models::repos::FileUpdate as FileUpdateResponse;
+use octocrab::params::repos::{CreateFile, FileUpdate as FileUpdateParams};
 use std::sync::Arc;
 
 /// Create **or** update a single file.
@@ -32,7 +32,7 @@ pub fn create_or_update_file(
         }
         let handler = inner.repos(&owner, &repo);
         if let Some(existing_sha) = sha {
-            let update = FileUpdate::new(existing_sha, file);
+            let update = FileUpdateParams::new(existing_sha, file);
             Ok(handler
                 .update_file(&path, &update)
                 .await

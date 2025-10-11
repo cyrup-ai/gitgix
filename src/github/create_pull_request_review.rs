@@ -1,8 +1,8 @@
 //! GitHub Pull Request review creation operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::pulls::{Review, ReviewEvent};
+use octocrab::models::pulls::{Review, ReviewAction};
 use std::sync::Arc;
 
 /// Create a PR review (APPROVE, REQUEST_CHANGES, COMMENT).
@@ -12,7 +12,7 @@ pub fn create_pull_request_review(
     repo: impl Into<String>,
     pr_number: u64,
     body: Option<String>,
-    event: ReviewEvent,
+    event: ReviewAction,
     commit_id: Option<String>,
     comments: Option<Vec<octocrab::params::pulls::ReviewComment>>,
 ) -> AsyncTask<Result<Review, GitHubError>> {

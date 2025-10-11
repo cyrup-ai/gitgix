@@ -1,8 +1,8 @@
 //! GitHub Issue comment creation operation.
 
-use crate::async_task::AsyncTask;
+use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
-use octocrab::models::Comment;
+use octocrab::models::issues::Comment;
 use std::sync::Arc;
 
 /// Add a comment to an existing issue.

@@ -1,8 +1,8 @@
 //! GitHub Issue comments listing operation.
 
-use crate::async_task::{AsyncStream, EmitterBuilder};
+use crate::runtime::{AsyncStream, EmitterBuilder};
 use crate::github::error::GitHubError;
-use octocrab::models::Comment;
+use octocrab::models::issues::Comment;
 use octocrab::Page;
 use std::sync::Arc;
 

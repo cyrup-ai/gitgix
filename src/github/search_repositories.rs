@@ -843,3 +843,4 @@ impl GithubSearch {
             latest_release: None,
         })
     }
+}

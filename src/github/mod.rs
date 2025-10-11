@@ -2,6 +2,13 @@
 //!
 //! Provides GitHub API operations using the octocrab library.
 
+pub mod error;
+pub mod util;
+
+// Re-export error types
+pub use error::{GitHubError, GitHubResult};
+pub use util::spawn_task;
+
 // GitHub API operations - Issues
 pub mod add_issue_comment;
 pub mod create_issue;

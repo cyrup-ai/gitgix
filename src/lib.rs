@@ -26,6 +26,9 @@ pub use git::{
     MergeOpts, MergeOutcome, RepositoryInfo, Signature,
 };
 
+// Re-export GitHub error types
+pub use github::{GitHubError, GitHubResult};
+
 // Re-export GitHub operations (with aliases to avoid conflicts)
 pub use github::{
     // Issues
