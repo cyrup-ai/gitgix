@@ -65,6 +65,7 @@ impl Default for LogOpts {
 /// Execute log operation with the given options, returning a stream of commits.
 pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>> {
     let (tx, rx) = mpsc::unbounded_channel();
+    let repo = repo.clone_inner();
 
     tokio::task::spawn_blocking(move || {
         let LogOpts {
@@ -74,17 +75,15 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
             path: _,  // TODO: path filtering not yet implemented
         } = opts;
 
-        let gix_repo = repo.raw();
-        
         // Create revision walker
-        let head_id = match gix_repo.head_id() {
+        let head_id = match repo.head_id() {
             Ok(id) => id,
             Err(e) => {
                 let _ = tx.send(Err(GitError::Gix(Box::new(e))));
                 return;
             }
         };
-        let rev_walk = match gix_repo.rev_walk([head_id.detach()]).all() {
+        let rev_walk = match repo.rev_walk([head_id.detach()]).all() {
             Ok(walker) => walker,
             Err(e) => {
                 let _ = tx.send(Err(GitError::Gix(e.into())));
@@ -105,7 +104,7 @@ pub fn log(repo: RepoHandle, opts: LogOpts) -> AsyncStream<GitResult<CommitInfo>
 
             match commit_result {
                 Ok(info) => {
-                    match gix_repo
+                    match repo
                         .find_object(info.id)
                         .map(|obj| obj.into_commit())
                     {

@@ -105,6 +105,7 @@ impl CommitOpts {
 
 /// Execute commit operation with the given options.
 pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitId>> {
+    let repo = repo.clone_inner();
     AsyncTask::spawn(move || {
         let CommitOpts {
             message,
@@ -120,23 +121,16 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             ));
         }
 
-        let gix_repo = repo.raw();
-        
-        // Get the repository's index (unused in simplified implementation)
-        let _index = gix_repo.index().map_err(|e| GitError::Gix(e.into()))?;
+        // Get current index
+        let mut index = repo.index()
+            .map_err(|e| GitError::Gix(e.into()))?;
 
-        // Create tree from index - we need to write it as a tree object
-        // Since we can't call write_tree on the shared index, we'll use the tree from HEAD as a simplified approach
-        // A proper implementation would need to handle index state changes
-        let tree_id = if let Ok(head) = gix_repo.head_commit() {
-            head.tree_id().map_err(|e| GitError::Gix(Box::new(e)))?.detach()
-        } else {
-            // Empty repo - create an empty tree
-            gix_repo.write_object(gix::objs::Tree::empty()).map_err(|e| GitError::Gix(Box::new(e)))?.detach()
-        };
+        // Write index as tree object
+        let tree_id = index.write_tree()
+            .map_err(|e| GitError::Gix(e.into()))?;
 
         // Get current HEAD commit (if any) for parent
-        let head_commit = gix_repo.head_id().ok();
+        let head_commit = repo.head_id().ok();
 
         // Get or create author signature
         let author_sig = if let Some(author) = author {
@@ -147,7 +141,7 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             }
         } else {
             // Use config default - convert SignatureRef to owned Signature
-            let sig_ref = gix_repo
+            let sig_ref = repo
                 .author()
                 .ok_or_else(|| GitError::InvalidInput("No author configured".to_string()))?
                 .map_err(|e| GitError::Gix(Box::new(e)))?;
@@ -163,7 +157,7 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             }
         } else {
             // Use config default or author
-            match gix_repo.committer() {
+            match repo.committer() {
                 Some(Ok(sig_ref)) => sig_ref.to_owned().map_err(|e| GitError::Gix(Box::new(e)))?,
                 Some(Err(e)) => return Err(GitError::Gix(Box::new(e))),
                 None => author_sig.clone(),
@@ -178,7 +172,7 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
         let mut committer_time_buf = TimeBuf::default();
         let mut author_time_buf = TimeBuf::default();
         
-        let commit_id = gix_repo
+        let commit_id = repo
             .commit_as(
                 committer_sig.to_ref(&mut committer_time_buf),
                 author_sig.to_ref(&mut author_time_buf),

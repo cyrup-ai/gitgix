@@ -5,7 +5,6 @@
 //! implemented in its own module with builder patterns for ergonomic usage.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use gix::hash::ObjectId;
@@ -109,48 +108,44 @@ impl From<gix::clone::Error> for GitError {
 /// Convenience result alias.
 pub type GitResult<T> = Result<T, GitError>;
 
-/// Strong-typed repository wrapper with Arc-based sharing.
+/// Strong-typed repository wrapper with cheap cloning.
 ///
-/// Wraps a single `gix::Repository` instance in `Arc` for zero-cost cloning.
-/// The underlying gix::Repository is opened once and reused for all operations.
+/// Wraps a single `gix::Repository` instance. Cloning this handle creates
+/// a new repository instance that shares underlying data structures (refs, objects)
+/// but has independent thread-local buffers, making it Send-safe.
 ///
 /// # Performance
 ///
-/// Cloning this handle is cheap (atomic reference count increment).
-/// Accessing the repository via `raw()` is zero-cost (direct reference).
+/// Cloning this handle is cheap - it shares the underlying ODB and refs database
+/// but clears thread-local buffers. This is the design of gix::Repository itself.
 ///
 /// # Thread Safety
 ///
 /// The wrapped `gix::Repository` is `Send` but not `Sync`.
-/// For multi-threaded access, convert to `ThreadSafeRepository` first.
+/// Each clone can be safely moved to a different thread.
 #[derive(Debug, Clone)]
 pub struct RepoHandle {
-    inner: Arc<gix::Repository>,
+    inner: gix::Repository,
 }
 
 impl RepoHandle {
     /// Create from an existing `gix::Repository`.
-    ///
-    /// The repository is wrapped in Arc for shared ownership.
-    /// Cloning this RepoHandle is cheap (atomic reference count increment).
     ///
     /// # Example
     ///
     /// ```rust
     /// let repo = gix::open("/path/to/repo")?;
     /// let handle = RepoHandle::new(repo);
-    /// let handle2 = handle.clone(); // Cheap!
+    /// let handle2 = handle.clone(); // Cheap clone with shared data!
     /// ```
     #[inline]
     pub fn new(inner: gix::Repository) -> Self {
-        Self {
-            inner: Arc::new(inner),
-        }
+        Self { inner }
     }
 
     /// Access the underlying `gix::Repository` with zero cost.
     ///
-    /// Returns a reference to the Arc'd repository. No Result needed
+    /// Returns a reference to the repository. No Result needed
     /// because the repository is already open and validated.
     ///
     /// # Example
@@ -170,6 +165,9 @@ impl RepoHandle {
     /// but with thread-local buffers cleared. This makes the cloned repository
     /// Send-safe for use in spawn_blocking.
     ///
+    /// This is equivalent to cloning the RepoHandle itself, provided for
+    /// API compatibility.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -180,7 +178,7 @@ impl RepoHandle {
     /// ```
     #[inline]
     pub fn clone_inner(&self) -> gix::Repository {
-        (*self.inner).clone()
+        self.inner.clone()
     }
 }
 

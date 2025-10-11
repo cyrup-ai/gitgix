@@ -44,6 +44,7 @@ impl AddOpts {
 
 /// Execute add operation with the given options.
 pub fn add(repo: RepoHandle, opts: AddOpts) -> AsyncTask<GitResult<()>> {
+    let repo = repo.clone_inner();
     AsyncTask::spawn(move || {
         let AddOpts { paths, update_only } = opts;
 
@@ -52,11 +53,10 @@ pub fn add(repo: RepoHandle, opts: AddOpts) -> AsyncTask<GitResult<()>> {
         }
         
         // Open MUTABLE index
-        let mut index = repo.raw().open_index().map_err(|e| GitError::Gix(e.into()))?;
+        let mut index = repo.open_index().map_err(|e| GitError::Gix(e.into()))?;
 
         // Get repo path for path validation
-        let gix_repo = repo.raw();
-        let repo_path = gix_repo.workdir()
+        let repo_path = repo.workdir()
             .ok_or_else(|| GitError::InvalidInput("Cannot add files in bare repository".to_string()))?;
 
         for path in paths {
@@ -96,7 +96,7 @@ pub fn add(repo: RepoHandle, opts: AddOpts) -> AsyncTask<GitResult<()>> {
             let contents = std::fs::read(&full_path)?;
 
             // Write blob to ODB
-            let blob_id = repo.raw()
+            let blob_id = repo
                 .write_blob(&contents)
                 .map_err(|e| GitError::Gix(e.into()))?
                 .detach();
@@ -126,7 +126,7 @@ pub fn add(repo: RepoHandle, opts: AddOpts) -> AsyncTask<GitResult<()>> {
         index.sort_entries();
 
         // Write index to disk
-        let index_path = repo.raw().index_path();
+        let index_path = repo.index_path();
         let mut file = std::fs::File::create(&index_path)?;
         
         use gix::index::write::Options;

@@ -3,6 +3,10 @@
 //! This module provides the `CheckoutOpts` builder pattern and checkout operation
 //! implementation for the GitGix service.
 
+use std::sync::atomic::AtomicBool;
+
+use gix::bstr::ByteSlice;
+
 use crate::async_task::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 
@@ -32,16 +36,12 @@ impl CheckoutOpts {
 
 /// Execute checkout operation with the given options.
 pub fn checkout(repo: RepoHandle, opts: CheckoutOpts) -> AsyncTask<GitResult<()>> {
+    let repo = repo.clone_inner();
     AsyncTask::spawn(move || {
-        let CheckoutOpts {
-            reference,
-            force: _,
-        } = opts;
+        let CheckoutOpts { reference, force } = opts;
 
-        // Resolve the reference to ensure it exists
-        use gix::bstr::ByteSlice;
-        let gix_repo = repo.raw();
-        let parsed = gix_repo.rev_parse(reference.as_bytes().as_bstr()).map_err(|e| {
+        // Step 1: Resolve reference to object ID
+        let parsed = repo.rev_parse(reference.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid reference '{}': {}", reference, e))
         })?;
 
@@ -49,11 +49,68 @@ pub fn checkout(repo: RepoHandle, opts: CheckoutOpts) -> AsyncTask<GitResult<()>
             .single()
             .ok_or_else(|| GitError::InvalidInput(format!("Ambiguous reference: {}", reference)))?;
 
-        // For now, this is a simplified implementation that updates HEAD
-        // Full checkout would require complex worktree operations
+        // Step 2: Get commit object
+        let commit = repo
+            .find_object(object_id)
+            .map_err(|e| GitError::Gix(e.into()))?
+            .try_into_commit()
+            .map_err(|_| GitError::InvalidInput(
+                format!("Reference '{}' does not point to a commit", reference)
+            ))?;
 
-        // Update HEAD to point to the target using high-level API
-        gix_repo.reference(
+        // Step 3: Extract tree ID from commit
+        let tree_id = commit.tree_id()
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // Step 4: Create index from tree
+        let mut index = repo
+            .index_from_tree(&tree_id)
+            .map_err(|e| GitError::Gix(e.into()))?;
+
+        // Step 5: Get worktree path (fail if bare repository)
+        let worktree = repo
+            .worktree()
+            .ok_or_else(|| GitError::InvalidInput(
+                "Cannot checkout files in bare repository (no working directory)".to_string()
+            ))?;
+        let worktree_path = worktree.base().to_owned();
+
+        // Step 6: Configure checkout options
+        let mut checkout_opts = repo
+            .checkout_options(gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping)
+            .map_err(|e| GitError::Gix(e.into()))?;
+        checkout_opts.overwrite_existing = force;
+        checkout_opts.destination_is_initially_empty = false;
+
+        // Step 7: Perform the actual file checkout
+        let outcome = gix::worktree::state::checkout(
+            &mut index,
+            worktree_path,
+            repo.objects.clone().into_arc()
+                .map_err(|e| GitError::Gix(e.into()))?,
+            &gix::progress::Discard,
+            &gix::progress::Discard,
+            &AtomicBool::new(false),
+            checkout_opts,
+        ).map_err(|e| GitError::Gix(e.into()))?;
+
+        // Step 8: Handle errors and collisions
+        if !outcome.errors.is_empty() {
+            return Err(GitError::Gix(
+                format!("Checkout encountered {} error(s)", outcome.errors.len()).into()
+            ));
+        }
+        if !outcome.collisions.is_empty() && !force {
+            return Err(GitError::Gix(
+                format!(
+                    "Checkout encountered {} collision(s) - use force to override",
+                    outcome.collisions.len()
+                ).into()
+            ));
+        }
+
+        // Step 9: Update HEAD (ONLY after successful checkout)
+        repo.reference(
             "HEAD",
             object_id,
             gix::refs::transaction::PreviousValue::Any,

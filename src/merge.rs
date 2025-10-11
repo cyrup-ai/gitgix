@@ -59,6 +59,7 @@ impl MergeOpts {
 
 /// Execute merge operation with the given options.
 pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutcome>> {
+    let repo = repo.clone_inner();
     AsyncTask::spawn(move || {
         let MergeOpts {
             theirs,
@@ -67,11 +68,9 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             commit: _,
         } = opts;
 
-        let gix_repo = repo.raw();
-        
         // Resolve the target reference
         use gix::bstr::ByteSlice;
-        let parsed = gix_repo.rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
+        let parsed = repo.rev_parse(theirs.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid merge target '{}': {}", theirs, e))
         })?;
 
@@ -80,7 +79,7 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
             .ok_or_else(|| GitError::InvalidInput(format!("Ambiguous merge target: {}", theirs)))?;
 
         // Get current HEAD commit
-        let mut head_ref = gix_repo.head().map_err(|e| GitError::Gix(e.into()))?;
+        let mut head_ref = repo.head().map_err(|e| GitError::Gix(e.into()))?;
 
         let our_commit_id = head_ref
             .peel_to_commit_in_place()
@@ -94,12 +93,12 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
 
         // Check if their commit is an ancestor of ours (already merged)
         // Note: Simplified implementation - proper merge base checking would be needed
-        let _our_commit = gix_repo
+        let _our_commit = repo
             .find_object(our_commit_id)
             .map_err(|e| GitError::Gix(e.into()))?
             .into_commit();
 
-        let _their_commit = gix_repo
+        let _their_commit = repo
             .find_object(their_commit_id)
             .map_err(|e| GitError::Gix(e.into()))?
             .into_commit();
@@ -132,16 +131,14 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
 /// Returns true if starting from `descendant` and traversing parent links
 /// backwards through the commit graph, we can reach `ancestor`.
 /// Every commit is considered its own ancestor.
-fn is_ancestor(repo: &RepoHandle, ancestor: CommitId, descendant: CommitId) -> GitResult<bool> {
+fn is_ancestor(repo: &gix::Repository, ancestor: CommitId, descendant: CommitId) -> GitResult<bool> {
     // Fast path: every commit is its own ancestor
     if ancestor == descendant {
         return Ok(true);
     }
     
-    let gix_repo = repo.raw();
-    
     // Create a revision walker starting from descendant
-    let rev_walk = gix_repo
+    let rev_walk = repo
         .rev_walk([descendant])
         .all()
         .map_err(|e| GitError::Gix(e.into()))?;
@@ -159,9 +156,8 @@ fn is_ancestor(repo: &RepoHandle, ancestor: CommitId, descendant: CommitId) -> G
 }
 
 /// Perform a fast-forward merge by updating HEAD to the target commit.
-fn fast_forward_merge(repo: &RepoHandle, target_commit: CommitId) -> GitResult<()> {
-    let gix_repo = repo.raw();
-    gix_repo.reference(
+fn fast_forward_merge(repo: &gix::Repository, target_commit: CommitId) -> GitResult<()> {
+    repo.reference(
         "HEAD",
         target_commit,
         gix::refs::transaction::PreviousValue::Any,
@@ -173,7 +169,7 @@ fn fast_forward_merge(repo: &RepoHandle, target_commit: CommitId) -> GitResult<(
 
 /// Create a merge commit combining two parent commits.
 fn create_merge_commit(
-    repo: &RepoHandle,
+    repo: &gix::Repository,
     our_commit: CommitId,
     their_commit: CommitId,
     their_name: &str,
@@ -184,10 +180,8 @@ fn create_merge_commit(
     // 3. Create a new tree object
     // 4. Create a commit with both parents
 
-    let gix_repo = repo.raw();
-    
     // Simplified implementation: create a merge commit with their tree
-    let their_commit_obj = gix_repo
+    let their_commit_obj = repo
         .find_object(their_commit)
         .map_err(|e| GitError::Gix(e.into()))?
         .try_into_commit()
@@ -202,7 +196,7 @@ fn create_merge_commit(
     let message = format!("Merge '{}'", their_name);
 
     // Create the merge commit - commit() updates HEAD automatically
-    let merge_commit_id = gix_repo
+    let merge_commit_id = repo
         .commit(
             "HEAD",
             &message,

@@ -56,6 +56,7 @@ impl BranchOpts {
 
 /// Execute branch operation with the given options.
 pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
+    let repo = repo.clone_inner();
     AsyncTask::spawn(move || {
         let BranchOpts {
             name,
@@ -76,8 +77,7 @@ pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
         let start_point = start_point.unwrap_or_else(|| "HEAD".to_string());
 
         use gix::bstr::ByteSlice;
-        let gix_repo = repo.raw();
-        let parsed = gix_repo.rev_parse(start_point.as_bytes().as_bstr()).map_err(|e| {
+        let parsed = repo.rev_parse(start_point.as_bytes().as_bstr()).map_err(|e| {
             GitError::InvalidInput(format!("Invalid start point '{}': {}", start_point, e))
         })?;
 
@@ -87,7 +87,7 @@ pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
 
         // Check if branch already exists
         let branch_ref = format!("refs/heads/{}", name);
-        let branch_exists = repo.raw().find_reference(&branch_ref).is_ok();
+        let branch_exists = repo.find_reference(&branch_ref).is_ok();
 
         if branch_exists && !force {
             return Err(GitError::InvalidInput(format!(
@@ -109,7 +109,7 @@ pub fn branch(repo: RepoHandle, opts: BranchOpts) -> AsyncTask<GitResult<()>> {
             format!("branch: Created from {}", start_point)
         };
 
-        repo.raw().reference(
+        repo.reference(
             branch_ref.as_str(),
             target_id,
             constraint,

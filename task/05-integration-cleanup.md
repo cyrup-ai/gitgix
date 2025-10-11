@@ -2,7 +2,7 @@
 
 ## Core Objective
 
-Integrate the new `runtime.rs` module into `lib.rs`, establish backward-compatible API delegation, and remove obsolete draft files while preserving all GitHub-related functionality and existing examples.
+Integrate the new `runtime.rs` module into `lib.rs`, establish backward-compatible API delegation, and remove obsolete draft files (a.rs, b.rs, c.rs, d.rs ONLY) while preserving ALL operational code including Git operations, GitHub API operations, and existing examples.
 
 ## Prerequisites - What Must Exist Before Starting
 
@@ -118,12 +118,12 @@ unsafe impl Send for RepoHandle {}
 
 **Total to delete:** ~1,689 lines
 
-**GitHub integration files (KEEP - separate functionality):**
+**GitHub API operation files (KEEP - CORE FUNCTIONALITY):**
 - src/add_issue_comment.rs ✓
 - src/add_pull_request_review_comment.rs ✓
 - src/common.rs ✓ (contains test helpers)
 - src/create_branch.rs ✓
-- src/create_issue.rs ✓ (uses octocrab)
+- src/create_issue.rs ✓
 - src/create_or_update_file.rs ✓
 - src/create_pull_request.rs ✓
 - src/create_pull_request_review.rs ✓
@@ -145,7 +145,7 @@ unsafe impl Send for RepoHandle {}
 - src/update_issue.rs ✓
 - src/update_pull_request.rs ✓
 
-**Note:** These files use `octocrab` for GitHub REST API, completely separate from Git operations.
+**IMPORTANT:** These files implement GitHub REST API operations using `octocrab`. They are CORE FUNCTIONALITY alongside Git operations. See Task 07 for implementing the missing GitHub module infrastructure to make these operational.
 
 ### Verified Examples
 

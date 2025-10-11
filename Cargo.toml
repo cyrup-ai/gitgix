@@ -15,6 +15,7 @@ gix         = { version = "0.73", default-features = false, features = [
     "blob-diff",
     "worktree-mutation",
 ] }
+octocrab    = "0.47.0"
 thiserror   = "2.0.17"
 chrono      = "0.4"
 tracing     = "0.1"
