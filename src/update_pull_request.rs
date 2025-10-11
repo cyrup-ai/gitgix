@@ -1,0 +1,44 @@
+//! GitHub Pull Request update operation.
+
+use crate::async_task::AsyncTask;
+use crate::github::{error::GitHubError, util::spawn_task};
+use octocrab::models::pulls::{PullRequest, ReviewState};
+use std::sync::Arc;
+
+/// Update an existing pull-request.
+#[allow(clippy::too_many_arguments)]
+pub fn update_pull_request(
+    inner: Arc<octocrab::Octocrab>,
+    owner: impl Into<String>,
+    repo: impl Into<String>,
+    pr_number: u64,
+    title: Option<String>,
+    body: Option<String>,
+    state: Option<ReviewState>,
+    base: Option<String>,
+    maintainer_can_modify: Option<bool>,
+) -> AsyncTask<Result<PullRequest, GitHubError>> {
+    let (owner, repo) = (owner.into(), repo.into());
+
+    spawn_task(async move {
+        let mut req = inner.pulls(&owner, &repo).update(pr_number);
+
+        if let Some(t) = title {
+            req = req.title(t);
+        }
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        if let Some(s) = state {
+            req = req.state(s);
+        }
+        if let Some(bs) = base {
+            req = req.base(bs);
+        }
+        if let Some(mcm) = maintainer_can_modify {
+            req = req.maintainer_can_modify(mcm);
+        }
+
+        Ok(req.send().await.map_err(GitHubError::from)?)
+    })
+}
