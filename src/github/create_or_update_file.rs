@@ -1,7 +1,7 @@
 //! GitHub File creation/update operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use octocrab::models::repos::FileUpdate as FileUpdateResponse;
 use std::sync::Arc;
 
@@ -31,11 +31,11 @@ pub fn create_or_update_file(
         } else {
             handler.create_file(&path, &message, content.as_bytes())
         };
-        
+
         if let Some(b) = branch {
             builder = builder.branch(b);
         }
-        
+
         Ok(builder.send().await.map_err(GitHubError::from)?)
     })
 }

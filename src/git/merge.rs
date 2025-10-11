@@ -20,10 +20,10 @@ pub enum MergeOutcome {
 /// Options for `merge` operation with builder pattern.
 #[derive(Debug, Clone)]
 pub struct MergeOpts {
-    pub theirs: String,
-    pub no_ff: bool,
-    pub squash: bool,
-    pub commit: bool,
+    theirs: String,
+    no_ff: bool,
+    squash: bool,
+    commit: bool,
 }
 
 impl MergeOpts {
@@ -39,18 +39,21 @@ impl MergeOpts {
     }
 
     /// Force a merge commit even if fast-forward is possible.
+    #[inline]
     pub fn no_ff(mut self, yes: bool) -> Self {
         self.no_ff = yes;
         self
     }
 
     /// Squash commits from the merged branch into a single commit.
+    #[inline]
     pub fn squash(mut self, yes: bool) -> Self {
         self.squash = yes;
         self
     }
 
     /// Whether to create a commit automatically (default: true).
+    #[inline]
     pub fn commit(mut self, yes: bool) -> Self {
         self.commit = yes;
         self
@@ -127,19 +130,125 @@ pub fn merge(repo: RepoHandle, opts: MergeOpts) -> AsyncTask<GitResult<MergeOutc
     })
 }
 
-/// Perform a fast-forward merge by updating HEAD to the target commit.
+/// Perform a fast-forward merge by updating HEAD, index, and working tree to the target commit.
+///
+/// This function performs a complete fast-forward merge:
+/// 1. Gets the target commit's tree
+/// 2. Creates a new index from that tree
+/// 3. Checks out the tree to the working directory
+/// 4. Writes the updated index to disk
+/// 5. Updates HEAD to point to the target commit
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - Repository is bare (no working tree)
+/// - Target commit or tree cannot be found
+/// - Checkout encounters errors or collisions
+/// - Index cannot be written
+/// - HEAD reference update fails
 fn fast_forward_merge(repo: &gix::Repository, target_commit: CommitId) -> GitResult<()> {
+    // Step 1: Validate repository has a working tree
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| GitError::InvalidInput("Cannot fast-forward merge in bare repository".to_string()))?;
+
+    // Step 2: Get target commit and its tree
+    let commit = repo
+        .find_object(target_commit)
+        .map_err(|e| GitError::Gix(e.into()))?
+        .try_into_commit()
+        .map_err(|_| GitError::InvalidInput("Target does not point to a commit".to_string()))?;
+
+    let tree_id = commit.tree_id().map_err(|e| GitError::Gix(e.into()))?;
+
+    // Step 3: Create index from target tree
+    let mut index = repo
+        .index_from_tree(&tree_id)
+        .map_err(|e| GitError::Gix(e.into()))?;
+
+    // Step 4: Get checkout options
+    let checkout_opts = repo
+        .checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)
+        .map_err(|e| GitError::Gix(e.into()))?;
+
+    // Step 5: Checkout tree to working directory
+    let outcome = gix::worktree::state::checkout(
+        &mut index,
+        workdir,
+        repo.objects
+            .clone()
+            .into_arc()
+            .map_err(|e| GitError::Gix(e.into()))?,
+        &gix::progress::Discard,
+        &gix::progress::Discard,
+        &std::sync::atomic::AtomicBool::new(false),
+        checkout_opts,
+    )
+    .map_err(|e| GitError::Gix(e.into()))?;
+
+    // Step 6: Handle checkout errors
+    if !outcome.errors.is_empty() {
+        return Err(GitError::InvalidInput(format!(
+            "Fast-forward checkout encountered {} error(s)",
+            outcome.errors.len()
+        )));
+    }
+
+    // Step 7: Handle collisions (should not occur in fast-forward, but check anyway)
+    if !outcome.collisions.is_empty() {
+        return Err(GitError::InvalidInput(format!(
+            "Fast-forward checkout encountered {} collision(s)",
+            outcome.collisions.len()
+        )));
+    }
+
+    // Step 8: Write index to disk
+    index
+        .write(Default::default())
+        .map_err(|e| GitError::Gix(e.into()))?;
+
+    // Step 9: Update HEAD reference
     repo.reference(
         "HEAD",
         target_commit,
         gix::refs::transaction::PreviousValue::Any,
         "merge: Fast-forward",
-    ).map_err(|e| GitError::Gix(e.into()))?;
+    )
+    .map_err(|e| GitError::Gix(e.into()))?;
 
     Ok(())
 }
 
 /// Create a merge commit combining two parent commits.
+///
+/// This function performs the actual merge operation, combining the trees from
+/// `our_commit` and `their_commit` into a merged tree. Depending on the options,
+/// it either creates a new merge commit immediately or prepares the merge state
+/// for manual completion.
+///
+/// # Arguments
+///
+/// * `repo` - The git repository
+/// * `our_commit` - The current HEAD commit (ours)
+/// * `their_commit` - The commit being merged in (theirs)
+/// * `their_name` - Name/ref of the branch/commit being merged (for commit message)
+/// * `squash` - If true, create a single-parent commit instead of a merge commit
+/// * `commit` - If false, prepare the merge without creating a commit
+/// * `no_ff` - If true, this was a forced merge commit (--no-ff flag)
+/// * `could_fast_forward` - If true, a fast-forward was possible but skipped
+///
+/// # Returns
+///
+/// Returns the commit ID of the new merge commit, or the current HEAD commit ID
+/// if `commit` is false (merge prepared but not committed).
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - Merge conflicts are detected
+/// - Repository is bare (when `commit` is false)
+/// - Any git operations fail (tree merge, checkout, commit creation)
 fn create_merge_commit(
     repo: &gix::Repository,
     our_commit: CommitId,
@@ -192,7 +301,7 @@ fn create_merge_commit(
     if !commit {
         // Prepare merge without committing
         // This updates the index and worktree but doesn't create a commit
-        
+
         // 6a. Create index from merged tree using gix's public API
         let mut index = repo
             .index_from_tree(&merged_tree_id)
@@ -204,11 +313,11 @@ fn create_merge_commit(
             .map_err(|e| GitError::Gix(e.into()))?;
 
         // 6c. Checkout merged tree to worktree
-        let workdir = repo.workdir().ok_or_else(|| {
-            GitError::InvalidInput("Cannot merge in bare repository".to_string())
-        })?;
+        let workdir = repo
+            .workdir()
+            .ok_or_else(|| GitError::InvalidInput("Cannot merge in bare repository".to_string()))?;
 
-        gix::worktree::state::checkout(
+        let outcome = gix::worktree::state::checkout(
             &mut index,
             workdir,
             repo.objects
@@ -222,25 +331,39 @@ fn create_merge_commit(
         )
         .map_err(|e| GitError::Gix(e.into()))?;
 
-        // 6d. Write MERGE_HEAD to mark merge in progress
+        // 6d. Handle checkout errors
+        if !outcome.errors.is_empty() {
+            return Err(GitError::InvalidInput(format!(
+                "Merge checkout encountered {} error(s)",
+                outcome.errors.len()
+            )));
+        }
+
+        // 6e. Handle checkout collisions
+        if !outcome.collisions.is_empty() {
+            return Err(GitError::InvalidInput(format!(
+                "Merge checkout encountered {} collision(s)",
+                outcome.collisions.len()
+            )));
+        }
+
+        // 6f. Write MERGE_HEAD to mark merge in progress
         let merge_head_path = repo.path().join("MERGE_HEAD");
         std::fs::write(&merge_head_path, format!("{}\n", their_commit))
             .map_err(|e| GitError::Gix(e.into()))?;
 
-        // 6e. Write MERGE_MSG with the merge message
+        // 6g. Write MERGE_MSG with the merge message
         let merge_msg_path = repo.path().join("MERGE_MSG");
         let message = format!("Merge '{}'\n", their_name);
-        std::fs::write(&merge_msg_path, message)
-            .map_err(|e| GitError::Gix(e.into()))?;
+        std::fs::write(&merge_msg_path, message).map_err(|e| GitError::Gix(e.into()))?;
 
-        // 6f. Write MERGE_MODE if this is a forced merge commit (--no-ff on fast-forwardable)
+        // 6h. Write MERGE_MODE if this is a forced merge commit (--no-ff on fast-forwardable)
         if no_ff && could_fast_forward {
             let merge_mode_path = repo.path().join("MERGE_MODE");
-            std::fs::write(&merge_mode_path, "no-ff\n")
-                .map_err(|e| GitError::Gix(e.into()))?;
+            std::fs::write(&merge_mode_path, "no-ff\n").map_err(|e| GitError::Gix(e.into()))?;
         }
 
-        // 6g. Write index to disk
+        // 6i. Write index to disk
         index
             .write(Default::default())
             .map_err(|e| GitError::Gix(e.into()))?;

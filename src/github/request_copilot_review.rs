@@ -1,7 +1,7 @@
 //! GitHub Copilot review request operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use std::sync::Arc;
 
 /// Request Copilot review (experimental).

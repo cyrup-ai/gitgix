@@ -31,6 +31,8 @@ toml        = "0.8"
 walkdir     = "2.5"
 lazy_static = "1.5"
 regex       = "1.11"
+reqwest     = { version = "0.12", features = ["json"] }
+semver      = "1.0"
 lru         = "0.12"
 tempfile    = "3.23"
 

@@ -89,7 +89,9 @@ pub fn fetch(repo: RepoHandle, opts: FetchOpts) -> AsyncTask<GitResult<()>> {
                         gix::refspec::parse::Operation::Fetch,
                     )
                     .map(|r| r.to_owned())
-                    .map_err(|e| GitError::InvalidInput(format!("Invalid refspec '{}': {}", spec, e)))
+                    .map_err(|e| {
+                        GitError::InvalidInput(format!("Invalid refspec '{}': {}", spec, e))
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?
         } else {
@@ -142,7 +144,7 @@ fn prune_stale_refs(
                 Ref::Symbolic { full_ref_name, .. } => full_ref_name.as_ref(),
                 Ref::Unborn { full_ref_name, .. } => full_ref_name.as_ref(),
             };
-            
+
             // Only process refs/heads/* (branches)
             if let Some(branch_name) = full_ref_name.strip_prefix(b"refs/heads/") {
                 Some(branch_name.to_str_lossy().into_owned())
@@ -155,16 +157,14 @@ fn prune_stale_refs(
     // List all local remote-tracking refs for this remote
     let prefix = format!("refs/remotes/{}/", remote_name);
     let mut refs_to_delete = Vec::new();
-    
+
     // Iterate through local remote-tracking refs
-    let all_refs = repo
-        .references()
-        .map_err(|e| GitError::Gix(e.into()))?;
-    
+    let all_refs = repo.references().map_err(|e| GitError::Gix(e.into()))?;
+
     for reference_result in all_refs.all().map_err(|e| GitError::Gix(e.into()))? {
         let reference = reference_result.map_err(|e| GitError::Gix(e.into()))?;
         let ref_name = reference.name().as_bstr().to_str_lossy();
-        
+
         // Check if this is a remote-tracking ref for our remote
         if let Some(branch_name) = ref_name.strip_prefix(&prefix) {
             // If the branch doesn't exist on the remote, mark it for deletion

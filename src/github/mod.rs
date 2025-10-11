@@ -66,16 +66,9 @@ pub use push_files::push_files;
 
 // Re-export search functionality
 pub use search_repositories::{
-    GithubSearch,
-    SearchProvider,
-    SearchQuery,
-    SearchConfig,
-    SearchSession,
-    Output,
-    MetadataInfo,
-    RepositoryResult,
-    QualityMetrics,
-    ActivityMetrics,
-    LocalMetrics,
-    SearchError,
+    search_repositories, search_repositories_with_config, ActivityMetrics, CiCdMetrics,
+    CodeQualityMetrics, DependencyMetrics, DocumentationMetrics, GithubSearch, LocalMetrics,
+    MetadataInfo, Output, QualityMetrics, ReadmeMetrics, RepositoryResult, SearchConfig,
+    SearchError, SearchProvider, SearchQuery, SearchSession, SecurityMetrics, StructureMetrics,
+    TestMetrics,
 };

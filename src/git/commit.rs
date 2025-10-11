@@ -45,8 +45,11 @@ impl From<gix::actor::Signature> for Signature {
         use chrono::TimeZone;
         // Convert gix::date::Time to DateTime<Utc>
         let timestamp = sig.time.seconds;
-        let time = Utc.timestamp_opt(timestamp, 0).single().unwrap_or_else(Utc::now);
-        
+        let time = Utc
+            .timestamp_opt(timestamp, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+
         Self {
             name: sig.name.to_string(),
             email: sig.email.to_string(),
@@ -122,21 +125,19 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
         }
 
         // Get current index
-        let index = repo.open_index()
-            .map_err(|e| GitError::Gix(e.into()))?;
+        let index = repo.open_index().map_err(|e| GitError::Gix(e.into()))?;
 
         // Handle --all option: stage all modified tracked files
         let index = if all {
             // Get working directory (fail for bare repos)
-            let workdir = repo.workdir()
-                .ok_or_else(|| GitError::InvalidInput(
-                    "Cannot use --all in bare repository".to_string()
-                ))?;
-            
+            let workdir = repo.workdir().ok_or_else(|| {
+                GitError::InvalidInput("Cannot use --all in bare repository".to_string())
+            })?;
+
             // Shadow index as mutable
             let mut index = index;
             let mut changed = false;
-            
+
             // Collect entries to process to avoid borrow issues
             let entries_to_process: Vec<_> = (0..index.entries().len())
                 .map(|idx| {
@@ -146,35 +147,35 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
                     (entry_path, entry_id)
                 })
                 .collect();
-            
+
             // Process each tracked file
             for (entry_path, old_id) in entries_to_process {
                 // Build full path
-                use std::path::Path;
                 use gix::bstr::ByteSlice;
+                use std::path::Path;
                 let path_str = std::str::from_utf8(entry_path.as_bytes())
                     .map_err(|_| GitError::InvalidInput("Invalid UTF-8 in path".to_string()))?;
                 let full_path = workdir.join(Path::new(path_str));
-                
+
                 // Skip non-existent or non-file entries
                 if !full_path.exists() || !full_path.is_file() {
                     continue;
                 }
-                
+
                 // Read file contents
                 let contents = std::fs::read(&full_path)?;
-                
+
                 // Write blob and get ID
                 let blob_id = repo
                     .write_blob(&contents)
                     .map_err(|e| GitError::Gix(e.into()))?
                     .detach();
-                
+
                 // Only update if content changed
                 if blob_id != old_id {
                     // Get file metadata
                     let metadata = gix::index::fs::Metadata::from_path_no_follow(&full_path)?;
-                    
+
                     // Determine mode
                     use gix::index::entry::Mode;
                     let mode = if metadata.is_executable() {
@@ -182,35 +183,42 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
                     } else {
                         Mode::FILE
                     };
-                    
+
                     // Create stat
                     use gix::index::entry::Stat;
-                    let stat = Stat::from_fs(&metadata)
-                        .map_err(|e| GitError::InvalidInput(format!("Failed to create stat: {}", e)))?;
-                    
+                    let stat = Stat::from_fs(&metadata).map_err(|e| {
+                        GitError::InvalidInput(format!("Failed to create stat: {}", e))
+                    })?;
+
                     // Add to index
                     use gix::index::entry::Flags;
-                    index.dangerously_push_entry(stat, blob_id, Flags::empty(), mode, entry_path.as_ref());
+                    index.dangerously_push_entry(
+                        stat,
+                        blob_id,
+                        Flags::empty(),
+                        mode,
+                        entry_path.as_ref(),
+                    );
                     changed = true;
                 }
             }
-            
+
             // If we modified the index, write it to disk
             if changed {
                 // CRITICAL: Sort entries to maintain index invariants
                 index.sort_entries();
-                
+
                 // Write index
                 let index_path = repo.index_path();
                 let mut file = std::fs::File::create(&index_path)?;
                 use gix::index::write::Options;
-                index.write_to(&mut file, Options::default())
+                index
+                    .write_to(&mut file, Options::default())
                     .map_err(|e| GitError::Gix(e.into()))?;
             }
-            
+
             // Re-open index for tree building
-            repo.open_index()
-                .map_err(|e| GitError::Gix(e.into()))?
+            repo.open_index().map_err(|e| GitError::Gix(e.into()))?
         } else {
             index
         };
@@ -219,7 +227,7 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
         let mut editor = gix::objs::tree::Editor::new(
             gix::objs::Tree::empty(),
             &repo.objects,
-            repo.object_hash()
+            repo.object_hash(),
         );
 
         // Add each index entry with path components to build hierarchy
@@ -235,20 +243,23 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
                 // Convert tree::EntryMode to EntryKind
                 let kind = tree_mode.kind();
 
-                editor.upsert(components, kind, entry.id)
+                editor
+                    .upsert(components, kind, entry.id)
                     .map_err(|e| GitError::Gix(Box::new(e)))?;
             }
         }
 
         // Write all tree objects and get root tree ID
-        let tree_id = editor.write(|tree| {
-            repo.write_object(tree)
-                .map(|id| id.detach())
-                .map_err(|e| GitError::Gix(Box::new(e)))
-        }).map_err(|e| match e {
-            GitError::Gix(inner) => GitError::Gix(inner),
-            _ => GitError::Gix(Box::new(e)),
-        })?;
+        let tree_id = editor
+            .write(|tree| {
+                repo.write_object(tree)
+                    .map(|id| id.detach())
+                    .map_err(|e| GitError::Gix(Box::new(e)))
+            })
+            .map_err(|e| match e {
+                GitError::Gix(inner) => GitError::Gix(inner),
+                _ => GitError::Gix(Box::new(e)),
+            })?;
 
         // Get current HEAD commit ID
         let head_commit_id = repo.head_id().ok();
@@ -294,10 +305,10 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
                     .find_object(head_id)
                     .map_err(|e| GitError::Gix(e.into()))?
                     .try_into_commit()
-                    .map_err(|_| GitError::InvalidInput(
-                        "HEAD does not point to a commit".to_string()
-                    ))?;
-                
+                    .map_err(|_| {
+                        GitError::InvalidInput("HEAD does not point to a commit".to_string())
+                    })?;
+
                 // Get HEAD's parent IDs
                 head_commit
                     .parent_ids()
@@ -306,19 +317,22 @@ pub fn commit(repo: RepoHandle, opts: CommitOpts) -> AsyncTask<GitResult<CommitI
             } else {
                 // No HEAD exists - cannot amend
                 return Err(GitError::InvalidInput(
-                    "Cannot amend: no commits exist yet".to_string()
+                    "Cannot amend: no commits exist yet".to_string(),
                 ));
             }
         } else {
             // Normal commit: use HEAD as parent
-            head_commit_id.into_iter().map(|id| id.detach()).collect::<Vec<_>>()
+            head_commit_id
+                .into_iter()
+                .map(|id| id.detach())
+                .collect::<Vec<_>>()
         };
-        
+
         // Create time buffers for signature conversion
         use gix::date::parse::TimeBuf;
         let mut committer_time_buf = TimeBuf::default();
         let mut author_time_buf = TimeBuf::default();
-        
+
         let commit_id = repo
             .commit_as(
                 committer_sig.to_ref(&mut committer_time_buf),

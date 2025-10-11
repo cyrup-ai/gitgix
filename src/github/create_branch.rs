@@ -1,7 +1,7 @@
 //! GitHub Branch creation operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use octocrab::models::repos::Ref;
 use octocrab::params::repos::Reference;
 use std::sync::Arc;

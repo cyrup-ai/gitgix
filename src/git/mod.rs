@@ -11,7 +11,6 @@ pub mod fetch;
 pub mod log;
 pub mod merge;
 pub mod open;
-pub mod search;
 
 // Re-export operation functions
 pub use add::{add, AddOpts};

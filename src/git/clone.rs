@@ -13,6 +13,9 @@ use gix::remote;
 use crate::runtime::AsyncTask;
 use crate::{GitError, GitResult, RepoHandle};
 
+/// Shared cancellation token for operations that don't need interruption.
+static NEVER_INTERRUPT: AtomicBool = AtomicBool::new(false);
+
 /// Options for `clone` operation with builder pattern.
 #[derive(Debug, Clone)]
 pub struct CloneOpts {
@@ -37,18 +40,21 @@ impl CloneOpts {
     }
 
     /// Set shallow clone depth.
+    #[inline]
     pub fn shallow(mut self, depth: u32) -> Self {
         self.shallow = Some(depth);
         self
     }
 
     /// Set specific branch to clone.
+    #[inline]
     pub fn branch<S: Into<String>>(mut self, branch: S) -> Self {
         self.branch = Some(branch.into());
         self
     }
 
     /// Set bare repository flag.
+    #[inline]
     pub fn bare(mut self, yes: bool) -> Self {
         self.bare = yes;
         self
@@ -66,16 +72,17 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
             bare,
         } = opts;
 
-        // Validate shallow depth if provided
-        if let Some(depth) = shallow {
-            if depth == 0 {
-                return Err(GitError::InvalidInput(
-                    "Shallow clone depth must be greater than 0".to_string()
-                ));
+        // Validate parent directory exists (cheap syscall before expensive operations)
+        if let Some(parent) = destination.parent() {
+            if !parent.exists() {
+                return Err(GitError::InvalidInput(format!(
+                    "Parent directory does not exist: {}",
+                    parent.display()
+                )));
             }
         }
 
-        // Check if destination exists
+        // Check if destination already exists
         if destination.exists() {
             return Err(GitError::InvalidInput(format!(
                 "Destination path already exists: {}",
@@ -90,17 +97,18 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
         // Prepare clone operation
         let mut prepare = gix::prepare_clone(parsed_url, &destination).map_err(GitError::from)?;
 
-        // Configure shallow clone if requested
+        // Configure shallow clone if requested (NonZeroU32 validates depth > 0)
         if let Some(depth) = shallow {
-            let depth_value = NonZeroU32::new(depth)
-                .ok_or_else(|| GitError::InvalidInput("Shallow depth must be greater than 0".to_string()))?;
+            let depth_value = NonZeroU32::new(depth).ok_or_else(|| {
+                GitError::InvalidInput("Shallow clone depth must be greater than 0".to_string())
+            })?;
             prepare = prepare.with_shallow(remote::fetch::Shallow::DepthAtRemote(depth_value));
         }
 
         // Configure specific branch if requested
-        if let Some(ref branch_name) = branch {
+        if let Some(branch_name) = branch.as_deref() {
             prepare = prepare
-                .with_ref_name(Some(branch_name.as_str()))
+                .with_ref_name(Some(branch_name))
                 .map_err(|e| GitError::Gix(Box::new(e)))?;
         }
 
@@ -108,17 +116,17 @@ pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<RepoHandle>> {
         let repo = if bare {
             // Bare clone: fetch only, no working tree
             let (repo, _outcome) = prepare
-                .fetch_only(Discard, &AtomicBool::new(false))
+                .fetch_only(Discard, &NEVER_INTERRUPT)
                 .map_err(|e| GitError::Gix(Box::new(e)))?;
             repo
         } else {
             // Full clone: fetch and checkout working tree
             let (mut prepare_checkout, _outcome) = prepare
-                .fetch_then_checkout(Discard, &AtomicBool::new(false))
+                .fetch_then_checkout(Discard, &NEVER_INTERRUPT)
                 .map_err(|e| GitError::Gix(Box::new(e)))?;
 
             let (repo, _outcome) = prepare_checkout
-                .main_worktree(Discard, &AtomicBool::new(false))
+                .main_worktree(Discard, &NEVER_INTERRUPT)
                 .map_err(|e| GitError::Gix(Box::new(e)))?;
             repo
         };

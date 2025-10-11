@@ -1,7 +1,7 @@
 //! GitHub Issues listing operation.
 
-use crate::runtime::{AsyncStream, EmitterBuilder};
 use crate::github::error::GitHubError;
+use crate::runtime::{AsyncStream, EmitterBuilder};
 use octocrab::models::issues::Issue;
 use octocrab::models::IssueState;
 use octocrab::{params, Page};

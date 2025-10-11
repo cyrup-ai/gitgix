@@ -20,10 +20,9 @@ pub use runtime::{AsyncStream, AsyncTask, EmitterBuilder};
 
 // Re-export Git operations
 pub use git::{
-    add, branch, checkout, clone_repo, commit, fetch, log, merge,
-    discover_repo, init_bare_repo, init_repo, is_repository, open_repo, probe_repository,
-    AddOpts, BranchOpts, CheckoutOpts, CloneOpts, CommitOpts, FetchOpts, LogOpts,
-    MergeOpts, MergeOutcome, RepositoryInfo, Signature,
+    add, branch, checkout, clone_repo, commit, discover_repo, fetch, init_bare_repo, init_repo,
+    is_repository, log, merge, open_repo, probe_repository, AddOpts, BranchOpts, CheckoutOpts,
+    CloneOpts, CommitOpts, FetchOpts, LogOpts, MergeOpts, MergeOutcome, RepositoryInfo, Signature,
 };
 
 // Re-export GitHub error types
@@ -32,17 +31,53 @@ pub use github::{GitHubError, GitHubResult};
 // Re-export GitHub operations (with aliases to avoid conflicts)
 pub use github::{
     // Issues
-    add_issue_comment, create_issue, get_issue, get_issue_comments, list_issues,
-    search_issues, update_issue,
+    add_issue_comment,
     // Pull Requests
-    add_pull_request_review_comment, create_pull_request, create_pull_request_review,
-    get_pull_request_comments, get_pull_request_files, get_pull_request_reviews,
-    get_pull_request_status, request_copilot_review, update_pull_request,
+    add_pull_request_review_comment,
     // Repositories (with aliases)
     create_branch as create_github_branch,
-    create_or_update_file, create_repository, fork_repository, get_file_contents,
+    create_issue,
+    create_or_update_file,
+    create_pull_request,
+    create_pull_request_review,
+    create_repository,
+    fork_repository,
+    get_file_contents,
+    get_issue,
+    get_issue_comments,
+    get_pull_request_comments,
+    get_pull_request_files,
+    get_pull_request_reviews,
+    get_pull_request_status,
+    list_issues,
     push_files as github_push_files,
+    request_copilot_review,
+    search_issues,
+    // Search functionality - both convenience functions and types
     search_repositories,
+    search_repositories_with_config,
+    ActivityMetrics,
+    CiCdMetrics,
+    CodeQualityMetrics,
+    DependencyMetrics,
+    DocumentationMetrics,
+    GithubSearch,
+    LocalMetrics,
+    MetadataInfo,
+    Output as SearchOutput,
+    QualityMetrics,
+    ReadmeMetrics,
+    RepositoryResult,
+    SearchConfig,
+    SearchError,
+    SearchProvider,
+    SearchQuery,
+    SearchSession,
+    SecurityMetrics,
+    StructureMetrics,
+    TestMetrics,
+    update_issue,
+    update_pull_request,
 };
 
 /// Error types for GitGix operations

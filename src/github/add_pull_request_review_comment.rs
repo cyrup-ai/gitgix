@@ -1,7 +1,7 @@
 //! GitHub Pull Request review comment creation operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use std::sync::Arc;
 
 /// Add a single review comment (or reply).

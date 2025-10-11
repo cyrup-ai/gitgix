@@ -1,7 +1,7 @@
 //! GitHub Issue creation operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use octocrab::models::issues::Issue;
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ pub fn create_issue(
     spawn_task(async move {
         let issues_handler = inner.issues(&owner, &repo);
         let mut req = issues_handler.create(title);
-        
+
         req = req.body(body.unwrap_or_default());
 
         if let Some(asgs) = assignees {

@@ -1,7 +1,7 @@
 //! GitHub Pull Request files listing operation.
 
-use crate::runtime::{AsyncStream, EmitterBuilder};
 use crate::github::error::GitHubError;
+use crate::runtime::{AsyncStream, EmitterBuilder};
 use octocrab::models::repos::DiffEntry as PrFile;
 use octocrab::Page;
 use std::sync::Arc;

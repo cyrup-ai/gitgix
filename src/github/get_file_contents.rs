@@ -1,7 +1,7 @@
 //! GitHub File contents retrieval operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use octocrab::models::repos::Content;
 use std::sync::Arc;
 
@@ -17,11 +17,11 @@ pub fn get_file_contents(
     spawn_task(async move {
         let handler = inner.repos(&owner, &repo);
         let mut req = handler.get_content().path(&path);
-        
+
         if let Some(r) = reference {
             req = req.r#ref(r);
         }
-        
+
         let content_items = req.send().await.map_err(GitHubError::from)?;
         Ok(content_items.items)
     })

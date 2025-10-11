@@ -1,7 +1,7 @@
 //! GitHub Pull Request creation operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use octocrab::models::pulls::PullRequest;
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ pub fn create_pull_request(
     spawn_task(async move {
         let handler = inner.pulls(&owner, &repo);
         let mut req = handler.create(&head, &base, &title);
-        
+
         req = req.body(body.unwrap_or_default());
 
         if let Some(d) = draft {

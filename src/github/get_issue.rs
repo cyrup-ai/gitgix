@@ -1,7 +1,7 @@
 //! GitHub Issue retrieval operation.
 
-use crate::runtime::AsyncTask;
 use crate::github::{error::GitHubError, util::spawn_task};
+use crate::runtime::AsyncTask;
 use octocrab::models::issues::Issue;
 use std::sync::Arc;
 

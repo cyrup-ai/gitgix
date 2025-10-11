@@ -2,11 +2,11 @@
 //!
 //! Channel-based design for zero-allocation async coordination.
 
+use futures::Stream;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::sync::{mpsc, oneshot};
-use futures::Stream;
 
 // ============================================================================
 // AsyncTask - Single-result async operation
@@ -99,7 +99,7 @@ impl<T> AsyncStream<T> {
         tokio::task::spawn(async move {
             for item in items {
                 if tx.send(item).is_err() {
-                    break;  // Receiver dropped
+                    break; // Receiver dropped
                 }
             }
         });
@@ -125,7 +125,8 @@ impl<T> Stream for AsyncStream<T> {
 /// Used by GitHub API operations that fetch all results into a Vec
 /// and then stream them one at a time to the caller.
 pub struct EmitterBuilder<T, E> {
-    future_factory: Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Vec<T>, E>> + Send>> + Send>,
+    future_factory:
+        Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Vec<T>, E>> + Send>> + Send>,
 }
 
 impl<T, E> EmitterBuilder<T, E>
@@ -137,7 +138,9 @@ where
     ///
     /// The factory returns a pinned future that produces Result<Vec<T>, E>.
     pub fn new(
-        future_factory: Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Vec<T>, E>> + Send>> + Send>,
+        future_factory: Box<
+            dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Vec<T>, E>> + Send>> + Send,
+        >,
     ) -> Self {
         Self { future_factory }
     }
@@ -152,7 +155,7 @@ where
         G: Fn(&E) + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        
+
         tokio::spawn(async move {
             let future = (self.future_factory)();
             match future.await {

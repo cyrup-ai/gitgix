@@ -13,17 +13,9 @@ pub fn open_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>> {
     let path = path.as_ref().to_path_buf();
 
     AsyncTask::spawn(move || {
-        if !path.exists() {
-            return Err(GitError::InvalidInput(format!(
-                "Path does not exist: {}",
-                path.display()
-            )));
-        }
-
-        // Try to open the repository to validate it, then extract the git dir path
         let repo = gix::open(&path).map_err(|e| {
             GitError::InvalidInput(format!(
-                "Not a valid Git repository: {}: {}",
+                "Failed to open Git repository at {}: {}",
                 path.display(),
                 e
             ))
@@ -41,17 +33,9 @@ pub fn discover_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>
     let path = path.as_ref().to_path_buf();
 
     AsyncTask::spawn(move || {
-        if !path.exists() {
-            return Err(GitError::InvalidInput(format!(
-                "Path does not exist: {}",
-                path.display()
-            )));
-        }
-
-        // Use gix::discover to find the repository
         let repo = gix::discover(&path).map_err(|e| {
             GitError::InvalidInput(format!(
-                "No Git repository found in {} or any parent directory: {}",
+                "No Git repository found at {} or any parent directory: {}",
                 path.display(),
                 e
             ))
@@ -66,20 +50,10 @@ pub fn init_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle>> {
     let path = path.as_ref().to_path_buf();
 
     AsyncTask::spawn(move || {
-        // Create the directory if it doesn't exist
         if !path.exists() {
             std::fs::create_dir_all(&path).map_err(GitError::Io)?;
         }
 
-        // Check if it's already a repository
-        if gix::open(&path).is_ok() {
-            return Err(GitError::InvalidInput(format!(
-                "Directory is already a Git repository: {}",
-                path.display()
-            )));
-        }
-
-        // Initialize the repository
         let repo = gix::init(&path).map_err(GitError::from)?;
 
         Ok(RepoHandle::new(repo))
@@ -91,20 +65,10 @@ pub fn init_bare_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle
     let path = path.as_ref().to_path_buf();
 
     AsyncTask::spawn(move || {
-        // Create the directory if it doesn't exist
         if !path.exists() {
             std::fs::create_dir_all(&path).map_err(GitError::Io)?;
         }
 
-        // Check if it's already a repository
-        if gix::open(&path).is_ok() {
-            return Err(GitError::InvalidInput(format!(
-                "Directory is already a Git repository: {}",
-                path.display()
-            )));
-        }
-
-        // Initialize the bare repository
         let repo = gix::init_bare(&path).map_err(GitError::from)?;
 
         Ok(RepoHandle::new(repo))
@@ -112,35 +76,31 @@ pub fn init_bare_repo<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepoHandle
 }
 
 /// Check if a path contains a valid Git repository.
-pub fn is_repository<P: AsRef<Path>>(path: P) -> bool {
-    gix::open(path.as_ref()).is_ok()
+pub fn is_repository<P: AsRef<Path>>(path: P) -> AsyncTask<bool> {
+    let path = path.as_ref().to_path_buf();
+
+    AsyncTask::spawn(move || gix::open(&path).is_ok())
 }
 
 /// Get repository information without opening the full repository.
-pub fn probe_repository<P: AsRef<Path>>(path: P) -> GitResult<RepositoryInfo> {
-    let path = path.as_ref();
+pub fn probe_repository<P: AsRef<Path>>(path: P) -> AsyncTask<GitResult<RepositoryInfo>> {
+    let path = path.as_ref().to_path_buf();
 
-    if !path.exists() {
-        return Err(GitError::InvalidInput(format!(
-            "Path does not exist: {}",
-            path.display()
-        )));
-    }
+    AsyncTask::spawn(move || {
+        let repo = gix::open(&path).map_err(|e| {
+            GitError::InvalidInput(format!(
+                "Failed to probe Git repository at {}: {}",
+                path.display(),
+                e
+            ))
+        })?;
 
-    // Try to open just to check if it's a valid repository
-    let repo = gix::open(path).map_err(|e| {
-        GitError::InvalidInput(format!(
-            "Not a valid Git repository: {}: {}",
-            path.display(),
-            e
-        ))
-    })?;
-
-    Ok(RepositoryInfo {
-        path: path.to_path_buf(),
-        is_bare: repo.is_bare(),
-        git_dir: repo.git_dir().to_path_buf(),
-        work_dir: repo.workdir().map(|p| p.to_path_buf()),
+        Ok(RepositoryInfo {
+            path,
+            is_bare: repo.is_bare(),
+            git_dir: repo.git_dir().to_path_buf(),
+            work_dir: repo.workdir().map(|p| p.to_path_buf()),
+        })
     })
 }
 
