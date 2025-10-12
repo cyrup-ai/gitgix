@@ -1,20 +1,20 @@
 //! GitHub Multiple files push operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::repos::{Commit, Ref};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// Push multiple files in **one** commit (tree + commit + update-ref).
 pub fn push_files(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     branch: impl Into<String>,
     files: HashMap<String, String>, // path -> base64-content
     message: impl Into<String>,
 ) -> AsyncTask<Result<Commit, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo, branch, message) = (owner.into(), repo.into(), branch.into(), message.into());
 
     spawn_task(async move {

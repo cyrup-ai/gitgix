@@ -1,18 +1,18 @@
 //! GitHub Pull Request reviews listing operation.
 
-use crate::github::error::GitHubError;
+use crate::github::{client::GitHubClient, error::GitHubError};
 use crate::runtime::{AsyncStream, EmitterBuilder};
 use octocrab::models::pulls::Review;
 use octocrab::Page;
-use std::sync::Arc;
 
 /// Stream PR reviews.
 pub fn get_pull_request_reviews(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
 ) -> AsyncStream<Result<Review, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
 
     let builder = EmitterBuilder::new(Box::new(move || {

@@ -1,14 +1,13 @@
 //! GitHub File creation/update operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::repos::FileUpdate as FileUpdateResponse;
-use std::sync::Arc;
 
 /// Create **or** update a single file.
 #[allow(clippy::too_many_arguments)]
 pub fn create_or_update_file(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     path: impl Into<String>,
@@ -17,6 +16,7 @@ pub fn create_or_update_file(
     branch: Option<String>,
     sha: Option<String>,
 ) -> AsyncTask<Result<FileUpdateResponse, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo, path, message, content) = (
         owner.into(),
         repo.into(),

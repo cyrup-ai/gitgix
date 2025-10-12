@@ -1,18 +1,18 @@
 //! GitHub Issue comments listing operation.
 
-use crate::github::error::GitHubError;
+use crate::github::{client::GitHubClient, error::GitHubError};
 use crate::runtime::{AsyncStream, EmitterBuilder};
 use octocrab::models::issues::Comment;
 use octocrab::Page;
-use std::sync::Arc;
 
 /// Fetch all comments for an issue as a stream.
 pub fn get_issue_comments(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     issue_number: u64,
 ) -> AsyncStream<Result<Comment, GitHubError>> {
+    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
     let builder = EmitterBuilder::new(Box::new(move || {

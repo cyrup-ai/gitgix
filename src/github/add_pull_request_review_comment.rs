@@ -1,13 +1,12 @@
 //! GitHub Pull Request review comment creation operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use std::sync::Arc;
 
 /// Add a single review comment (or reply).
 #[allow(clippy::too_many_arguments)]
 pub fn add_pull_request_review_comment(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
@@ -21,6 +20,7 @@ pub fn add_pull_request_review_comment(
     subject_type: Option<String>,
     in_reply_to: Option<u64>,
 ) -> AsyncTask<Result<octocrab::models::pulls::ReviewComment, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
     let body_str = body.into();
 

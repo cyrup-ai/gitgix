@@ -1,18 +1,18 @@
 //! GitHub Pull Request files listing operation.
 
-use crate::github::error::GitHubError;
+use crate::github::{client::GitHubClient, error::GitHubError};
 use crate::runtime::{AsyncStream, EmitterBuilder};
 use octocrab::models::repos::DiffEntry as PrFile;
 use octocrab::Page;
-use std::sync::Arc;
 
 /// Stream files changed in a PR.
 pub fn get_pull_request_files(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
 ) -> AsyncStream<Result<PrFile, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
 
     let builder = EmitterBuilder::new(Box::new(move || {

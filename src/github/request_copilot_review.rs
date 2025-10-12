@@ -1,16 +1,16 @@
 //! GitHub Copilot review request operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use std::sync::Arc;
 
 /// Request Copilot review (experimental).
 pub fn request_copilot_review(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
 ) -> AsyncTask<Result<(), GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
 
     spawn_task(async move {

@@ -1,18 +1,18 @@
 //! GitHub Repository creation operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::Repository;
-use std::sync::Arc;
 
 /// Create a repository (user scope).
 pub fn create_repository(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     name: impl Into<String>,
     description: Option<String>,
     private: Option<bool>,
     auto_init: Option<bool>,
 ) -> AsyncTask<Result<Repository, GitHubError>> {
+    let inner = client.raw().clone();
     let name = name.into();
     spawn_task(async move {
         let mut body = serde_json::json!({

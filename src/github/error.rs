@@ -29,6 +29,10 @@ pub enum GitHubError {
     #[error("Rate limit exceeded")]
     RateLimitExceeded,
 
+    /// Client setup/configuration error
+    #[error("Client setup failed: {0}")]
+    ClientSetup(String),
+
     /// Custom error with message
     #[error("{0}")]
     Custom(String),

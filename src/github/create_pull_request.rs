@@ -1,14 +1,13 @@
 //! GitHub Pull Request creation operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::pulls::PullRequest;
-use std::sync::Arc;
 
 /// Create a pull-request.
 #[allow(clippy::too_many_arguments)]
 pub fn create_pull_request(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     title: impl Into<String>,
@@ -18,6 +17,7 @@ pub fn create_pull_request(
     draft: Option<bool>,
     maintainer_can_modify: Option<bool>,
 ) -> AsyncTask<Result<PullRequest, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
     let title = title.into();
     let head = head.into();

@@ -25,6 +25,9 @@ pub use git::{
     CloneOpts, CommitOpts, FetchOpts, LogOpts, MergeOpts, MergeOutcome, RepositoryInfo, Signature,
 };
 
+// Re-export GitHub client types
+pub use github::{GitHubClient, GitHubClientBuilder};
+
 // Re-export GitHub error types
 pub use github::{GitHubError, GitHubResult};
 
@@ -34,6 +37,7 @@ pub use github::{
     add_issue_comment,
     // Pull Requests
     add_pull_request_review_comment,
+    merge_pull_request,
     // Repositories (with aliases)
     create_branch as create_github_branch,
     create_issue,
@@ -42,17 +46,30 @@ pub use github::{
     create_pull_request_review,
     create_repository,
     fork_repository,
+    get_code_scanning_alert,
+    get_commit,
     get_file_contents,
     get_issue,
     get_issue_comments,
+    get_me,
     get_pull_request_comments,
     get_pull_request_files,
     get_pull_request_reviews,
     get_pull_request_status,
+    get_secret_scanning_alert,
+    list_branches,
+    list_code_scanning_alerts,
+    list_commits,
     list_issues,
+    list_secret_scanning_alerts,
     push_files as github_push_files,
     request_copilot_review,
+    search_code,
     search_issues,
+    search_users,
+    // User search types
+    SearchOrder,
+    UserSearchSort,
     // Search functionality - both convenience functions and types
     search_repositories,
     search_repositories_with_config,

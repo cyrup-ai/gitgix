@@ -1,17 +1,17 @@
 //! GitHub Repository forking operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::Repository;
-use std::sync::Arc;
 
 /// Fork a repository.
 pub fn fork_repository(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     organization: Option<String>,
 ) -> AsyncTask<Result<Repository, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
     spawn_task(async move {
         let repo_handler = inner.repos(&owner, &repo);

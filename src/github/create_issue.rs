@@ -1,14 +1,13 @@
 //! GitHub Issue creation operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::issues::Issue;
-use std::sync::Arc;
 
 /// Create a new issue.
 #[allow(clippy::too_many_arguments)]
 pub fn create_issue(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     title: impl Into<String>,
@@ -16,6 +15,7 @@ pub fn create_issue(
     assignees: Option<Vec<String>>,
     labels: Option<Vec<String>>,
 ) -> AsyncTask<Result<Issue, GitHubError>> {
+    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
     let title = title.into();

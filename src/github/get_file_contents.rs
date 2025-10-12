@@ -1,18 +1,18 @@
 //! GitHub File contents retrieval operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::repos::Content;
-use std::sync::Arc;
 
 /// Retrieve file or directory contents.
 pub fn get_file_contents(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     path: impl Into<String>,
     reference: Option<String>,
 ) -> AsyncTask<Result<Vec<Content>, GitHubError>> {
+    let inner = client.raw().clone();
     let (owner, repo, path) = (owner.into(), repo.into(), path.into());
     spawn_task(async move {
         let handler = inner.repos(&owner, &repo);

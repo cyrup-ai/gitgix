@@ -1,15 +1,14 @@
 //! GitHub Issue update operation.
 
-use crate::github::{error::GitHubError, util::spawn_task};
+use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
 use octocrab::models::issues::Issue;
 use octocrab::models::IssueState;
-use std::sync::Arc;
 
 /// Update an existing issue.
 #[allow(clippy::too_many_arguments)]
 pub fn update_issue(
-    inner: Arc<octocrab::Octocrab>,
+    client: GitHubClient,
     owner: impl Into<String>,
     repo: impl Into<String>,
     issue_number: u64,
@@ -20,6 +19,7 @@ pub fn update_issue(
     assignees: Option<Vec<String>>,
     milestone: Option<u64>,
 ) -> AsyncTask<Result<Issue, GitHubError>> {
+    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
     spawn_task(async move {
