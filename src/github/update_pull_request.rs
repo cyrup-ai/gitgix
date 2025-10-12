@@ -1,14 +1,14 @@
 //! GitHub Pull Request update operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::pulls::PullRequest;
-use octocrab::params;
+use octocrab::{models::pulls::PullRequest, Octocrab, params};
+use std::sync::Arc;
 
 /// Update an existing pull-request.
 #[allow(clippy::too_many_arguments)]
-pub fn update_pull_request(
-    client: GitHubClient,
+pub(crate) fn update_pull_request(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
@@ -18,7 +18,6 @@ pub fn update_pull_request(
     base: Option<String>,
     maintainer_can_modify: Option<bool>,
 ) -> AsyncTask<Result<PullRequest, GitHubError>> {
-    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
 
     spawn_task(async move {

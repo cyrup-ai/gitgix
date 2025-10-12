@@ -1,18 +1,18 @@
 //! GitHub repository branches listing operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::repos::Branch;
+use octocrab::{models::repos::Branch, Octocrab};
+use std::sync::Arc;
 
 /// List branches in a repository.
-pub fn list_branches(
-    client: GitHubClient,
+pub(crate) fn list_branches(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     page: Option<u32>,
     per_page: Option<u8>,
 ) -> AsyncTask<Result<Vec<Branch>, GitHubError>> {
-    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
 

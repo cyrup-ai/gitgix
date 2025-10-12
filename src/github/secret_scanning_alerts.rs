@@ -1,17 +1,17 @@
 //! GitHub secret scanning alerts operations.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::repos::secret_scanning_alert::SecretScanningAlert;
+use octocrab::{models::repos::secret_scanning_alert::SecretScanningAlert, Octocrab};
+use std::sync::Arc;
 
 /// Get a specific secret scanning alert.
-pub fn get_secret_scanning_alert(
-    client: GitHubClient,
+pub(crate) fn get_secret_scanning_alert(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     alert_number: u32,
 ) -> AsyncTask<Result<SecretScanningAlert, GitHubError>> {
-    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
 
@@ -27,15 +27,14 @@ pub fn get_secret_scanning_alert(
 }
 
 /// List secret scanning alerts for a repository.
-pub fn list_secret_scanning_alerts(
-    client: GitHubClient,
+pub(crate) fn list_secret_scanning_alerts(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     state: Option<String>,
     secret_type: Option<String>,
     resolution: Option<String>,
 ) -> AsyncTask<Result<Vec<SecretScanningAlert>, GitHubError>> {
-    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
 

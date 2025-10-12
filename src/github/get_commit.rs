@@ -1,19 +1,19 @@
 //! GitHub commit retrieval operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::repos::RepoCommit;
+use octocrab::{models::repos::RepoCommit, Octocrab};
+use std::sync::Arc;
 
 /// Get a specific commit by SHA.
-pub fn get_commit(
-    client: GitHubClient,
+pub(crate) fn get_commit(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     sha: impl Into<String>,
     page: Option<u32>,
     per_page: Option<u8>,
 ) -> AsyncTask<Result<RepoCommit, GitHubError>> {
-    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
     let sha = sha.into();

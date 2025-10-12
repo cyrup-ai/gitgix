@@ -1,15 +1,16 @@
 //! GitHub Issues listing operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError};
+use crate::github::error::GitHubError;
 use crate::runtime::{AsyncStream, EmitterBuilder};
 use octocrab::models::issues::Issue;
 use octocrab::models::IssueState;
-use octocrab::{params, Page};
+use octocrab::{params, Octocrab, Page};
+use std::sync::Arc;
 
 /// List issues with optional filters. Uses a stream because the result can be large.
 #[allow(clippy::too_many_arguments)]
-pub fn list_issues(
-    client: GitHubClient,
+pub(crate) fn list_issues(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     state: Option<IssueState>,
@@ -20,7 +21,6 @@ pub fn list_issues(
     page: Option<u32>,
     per_page: Option<u8>,
 ) -> AsyncStream<Result<Issue, GitHubError>> {
-    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
     let builder = EmitterBuilder::new(Box::new(move || {

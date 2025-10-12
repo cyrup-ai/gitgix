@@ -1,17 +1,17 @@
 //! GitHub Pull Request comments listing operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError};
+use crate::github::error::GitHubError;
 use crate::runtime::{AsyncStream, EmitterBuilder};
-use octocrab::Page;
+use octocrab::{Octocrab, Page};
+use std::sync::Arc;
 
 /// Stream PR review comments.
-pub fn get_pull_request_comments(
-    client: GitHubClient,
+pub(crate) fn get_pull_request_comments(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
 ) -> AsyncStream<Result<octocrab::models::pulls::Comment, GitHubError>> {
-    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
 
     let builder = EmitterBuilder::new(Box::new(move || {

@@ -1,17 +1,17 @@
 //! GitHub Pull Request status retrieval operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::CombinedStatus;
+use octocrab::{models::CombinedStatus, Octocrab};
+use std::sync::Arc;
 
 /// Get combined status for a PR (via HEAD SHA).
-pub fn get_pull_request_status(
-    client: GitHubClient,
+pub(crate) fn get_pull_request_status(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
 ) -> AsyncTask<Result<CombinedStatus, GitHubError>> {
-    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
     spawn_task(async move {
         let pr = inner

@@ -1,8 +1,9 @@
 //! GitHub user search operation with type-safe parameters.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::Author;
+use octocrab::{models::Author, Octocrab};
+use std::sync::Arc;
 
 /// Sort field for user search results.
 ///
@@ -100,14 +101,13 @@ impl SearchOrder {
 /// # Example
 ///
 /// ```rust,no_run
-/// use gitgix::{GitHubClient, search_users, UserSearchSort, SearchOrder};
+/// use gitgix::{GitHubClient, UserSearchSort, SearchOrder};
 ///
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let client = GitHubClient::with_token("your-token")?;
 ///
 /// // Search for Rust developers with many repositories
-/// let results = search_users(
-///     client,
+/// let results = client.search_users(
 ///     "language:rust repos:>50",
 ///     Some(UserSearchSort::Repositories),
 ///     Some(SearchOrder::Desc),
@@ -122,15 +122,14 @@ impl SearchOrder {
 /// # }
 /// ```
 #[inline]
-pub fn search_users(
-    client: GitHubClient,
+pub(crate) fn search_users(
+    inner: Arc<Octocrab>,
     query: impl Into<String>,
     sort: Option<UserSearchSort>,
     order: Option<SearchOrder>,
     page: Option<u32>,
     per_page: Option<u8>,
 ) -> AsyncTask<Result<octocrab::Page<Author>, GitHubError>> {
-    let inner = client.raw().clone();
     let query = query.into();
 
     spawn_task(async move {

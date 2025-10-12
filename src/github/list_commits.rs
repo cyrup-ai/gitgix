@@ -1,13 +1,14 @@
 //! GitHub repository commits listing operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::repos::RepoCommit;
+use octocrab::{models::repos::RepoCommit, Octocrab};
+use std::sync::Arc;
 
 /// List commits in a repository.
 #[allow(clippy::too_many_arguments)]
-pub fn list_commits(
-    client: GitHubClient,
+pub(crate) fn list_commits(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     sha: Option<String>,
@@ -18,7 +19,6 @@ pub fn list_commits(
     page: Option<u32>,
     per_page: Option<u8>,
 ) -> AsyncTask<Result<Vec<RepoCommit>, GitHubError>> {
-    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
 

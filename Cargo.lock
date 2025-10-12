@@ -545,6 +545,7 @@ dependencies = [
  "chrono",
  "futures",
  "gix",
+ "jsonwebtoken",
  "lazy_static",
  "lru",
  "octocrab",

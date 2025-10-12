@@ -1,11 +1,13 @@
 //! GitHub Pull Request merge operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
+use octocrab::Octocrab;
+use std::sync::Arc;
 
 /// Merge a pull request.
-pub fn merge_pull_request(
-    client: GitHubClient,
+pub(crate) fn merge_pull_request(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pull_number: u64,
@@ -14,7 +16,6 @@ pub fn merge_pull_request(
     sha: Option<String>,
     merge_method: Option<String>, // "merge", "squash", or "rebase"
 ) -> AsyncTask<Result<serde_json::Value, GitHubError>> {
-    let inner = client.raw().clone();
     let owner = owner.into();
     let repo = repo.into();
     

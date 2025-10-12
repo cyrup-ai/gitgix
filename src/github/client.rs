@@ -54,6 +54,427 @@ impl GitHubClient {
     pub(crate) fn raw(&self) -> &Arc<Octocrab> {
         &self.inner
     }
+
+    // ========================================================================
+    // Issues
+    // ========================================================================
+
+    /// Get a single issue
+    pub fn get_issue(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        issue_number: u64,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::issues::Issue, GitHubError>> {
+        crate::github::get_issue::get_issue(self.inner.clone(), owner, repo, issue_number)
+    }
+
+    /// Create a new issue
+    pub fn create_issue(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        title: impl Into<String>,
+        body: Option<String>,
+        assignees: Option<Vec<String>>,
+        labels: Option<Vec<String>>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::issues::Issue, GitHubError>> {
+        crate::github::create_issue::create_issue(self.inner.clone(), owner, repo, title, body, assignees, labels)
+    }
+
+    /// Add a comment to an issue
+    pub fn add_issue_comment(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        issue_number: u64,
+        body: impl Into<String>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::issues::Comment, GitHubError>> {
+        crate::github::add_issue_comment::add_issue_comment(self.inner.clone(), owner, repo, issue_number, body)
+    }
+
+    /// Get comments for an issue
+    pub fn get_issue_comments(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        issue_number: u64,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::issues::Comment, GitHubError>> {
+        crate::github::get_issue_comments::get_issue_comments(self.inner.clone(), owner, repo, issue_number)
+    }
+
+    /// List issues with filters
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_issues(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        state: Option<octocrab::models::IssueState>,
+        labels: Option<Vec<String>>,
+        sort: Option<String>,
+        direction: Option<String>,
+        since: Option<String>,
+        page: Option<u32>,
+        per_page: Option<u8>,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::issues::Issue, GitHubError>> {
+        crate::github::list_issues::list_issues(self.inner.clone(), owner, repo, state, labels, sort, direction, since, page, per_page)
+    }
+
+    /// Update an issue
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_issue(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        issue_number: u64,
+        title: Option<String>,
+        body: Option<String>,
+        state: Option<octocrab::models::IssueState>,
+        labels: Option<Vec<String>>,
+        assignees: Option<Vec<String>>,
+        milestone: Option<u64>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::issues::Issue, GitHubError>> {
+        crate::github::update_issue::update_issue(self.inner.clone(), owner, repo, issue_number, title, body, state, labels, assignees, milestone)
+    }
+
+    /// Search issues
+    pub fn search_issues(
+        &self,
+        query: impl Into<String>,
+        sort: Option<String>,
+        order: Option<String>,
+        page: Option<u32>,
+        per_page: Option<u8>,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::issues::Issue, GitHubError>> {
+        crate::github::search_issues::search_issues(self.inner.clone(), query, sort, order, page, per_page)
+    }
+
+    // ========================================================================
+    // Pull Requests
+    // ========================================================================
+
+    /// Create a pull request
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_pull_request(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        title: impl Into<String>,
+        body: Option<String>,
+        head: impl Into<String>,
+        base: impl Into<String>,
+        draft: Option<bool>,
+        maintainer_can_modify: Option<bool>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::pulls::PullRequest, GitHubError>> {
+        crate::github::create_pull_request::create_pull_request(self.inner.clone(), owner, repo, title, body, head, base, draft, maintainer_can_modify)
+    }
+
+    /// Get pull request status
+    pub fn get_pull_request_status(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::CombinedStatus, GitHubError>> {
+        crate::github::get_pull_request_status::get_pull_request_status(self.inner.clone(), owner, repo, pr_number)
+    }
+
+    /// Get pull request comments
+    pub fn get_pull_request_comments(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::pulls::Comment, GitHubError>> {
+        crate::github::get_pull_request_comments::get_pull_request_comments(self.inner.clone(), owner, repo, pr_number)
+    }
+
+    /// Get pull request files
+    pub fn get_pull_request_files(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::repos::DiffEntry, GitHubError>> {
+        crate::github::get_pull_request_files::get_pull_request_files(self.inner.clone(), owner, repo, pr_number)
+    }
+
+    /// Get pull request reviews
+    pub fn get_pull_request_reviews(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::pulls::Review, GitHubError>> {
+        crate::github::get_pull_request_reviews::get_pull_request_reviews(self.inner.clone(), owner, repo, pr_number)
+    }
+
+    /// Create a pull request review
+    pub fn create_pull_request_review(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+        body: Option<String>,
+        event: octocrab::models::pulls::ReviewAction,
+        commit_id: Option<String>,
+        comments: Option<Vec<octocrab::models::pulls::ReviewComment>>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::pulls::Review, GitHubError>> {
+        crate::github::create_pull_request_review::create_pull_request_review(self.inner.clone(), owner, repo, pr_number, body, event, commit_id, comments)
+    }
+
+    /// Add a review comment to a pull request
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_pull_request_review_comment(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+        body: impl Into<String>,
+        commit_id: Option<String>,
+        path: Option<String>,
+        line: Option<u32>,
+        side: Option<String>,
+        start_line: Option<u32>,
+        start_side: Option<String>,
+        subject_type: Option<String>,
+        in_reply_to: Option<u64>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::pulls::ReviewComment, GitHubError>> {
+        crate::github::add_pull_request_review_comment::add_pull_request_review_comment(self.inner.clone(), owner, repo, pr_number, body, commit_id, path, line, side, start_line, start_side, subject_type, in_reply_to)
+    }
+
+    /// Update a pull request
+    pub fn update_pull_request(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+        title: Option<String>,
+        body: Option<String>,
+        state: Option<octocrab::params::pulls::State>,
+        base: Option<String>,
+        maintainer_can_modify: Option<bool>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::pulls::PullRequest, GitHubError>> {
+        crate::github::update_pull_request::update_pull_request(self.inner.clone(), owner, repo, pr_number, title, body, state, base, maintainer_can_modify)
+    }
+
+    /// Merge a pull request
+    pub fn merge_pull_request(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+        commit_title: Option<String>,
+        commit_message: Option<String>,
+        sha: Option<String>,
+        merge_method: Option<String>,
+    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
+        crate::github::merge_pull_request::merge_pull_request(self.inner.clone(), owner, repo, pr_number, commit_title, commit_message, sha, merge_method)
+    }
+
+    // ========================================================================
+    // Repositories
+    // ========================================================================
+
+    /// Get file contents
+    pub fn get_file_contents(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        path: impl Into<String>,
+        ref_name: Option<String>,
+    ) -> crate::runtime::AsyncTask<Result<String, GitHubError>> {
+        crate::github::get_file_contents::get_file_contents(self.inner.clone(), owner, repo, path, ref_name)
+    }
+
+    /// Create or update a file
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_or_update_file(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        path: impl Into<String>,
+        content: impl Into<String>,
+        message: impl Into<String>,
+        sha: Option<String>,
+        branch: Option<String>,
+    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
+        crate::github::create_or_update_file::create_or_update_file(self.inner.clone(), owner, repo, path, content, message, sha, branch)
+    }
+
+    /// List branches
+    pub fn list_branches(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::repos::Branch, GitHubError>> {
+        crate::github::list_branches::list_branches(self.inner.clone(), owner, repo)
+    }
+
+    /// Create a branch
+    pub fn create_branch(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        branch_name: impl Into<String>,
+        sha: impl Into<String>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::repos::Ref, GitHubError>> {
+        crate::github::create_branch::create_branch(self.inner.clone(), owner, repo, branch_name, sha)
+    }
+
+    /// List commits
+    pub fn list_commits(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        sha: Option<String>,
+        path: Option<String>,
+        author: Option<String>,
+        since: Option<String>,
+        until: Option<String>,
+        per_page: Option<u8>,
+        page: Option<u32>,
+    ) -> crate::runtime::AsyncStream<Result<octocrab::models::repos::RepoCommit, GitHubError>> {
+        crate::github::list_commits::list_commits(self.inner.clone(), owner, repo, sha, path, author, since, until, per_page, page)
+    }
+
+    /// Get a commit
+    pub fn get_commit(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        commit_sha: impl Into<String>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::repos::RepoCommit, GitHubError>> {
+        crate::github::get_commit::get_commit(self.inner.clone(), owner, repo, commit_sha)
+    }
+
+    /// Search code
+    pub fn search_code(
+        &self,
+        query: impl Into<String>,
+        sort: Option<String>,
+        order: Option<String>,
+        page: Option<u32>,
+        per_page: Option<u8>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::Page<octocrab::models::Code>, GitHubError>> {
+        crate::github::search_code::search_code(self.inner.clone(), query, sort, order, page, per_page)
+    }
+
+    /// Create a repository
+    pub fn create_repository(
+        &self,
+        name: impl Into<String>,
+        description: Option<String>,
+        private: Option<bool>,
+        auto_init: Option<bool>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::Repository, GitHubError>> {
+        crate::github::create_repository::create_repository(self.inner.clone(), name, description, private, auto_init)
+    }
+
+    /// Fork a repository
+    pub fn fork_repository(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        organization: Option<String>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::Repository, GitHubError>> {
+        crate::github::fork_repository::fork_repository(self.inner.clone(), owner, repo, organization)
+    }
+
+    /// Push files to a repository
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_files(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        branch: impl Into<String>,
+        files: Vec<(String, String)>,
+        commit_message: impl Into<String>,
+        author_name: Option<String>,
+        author_email: Option<String>,
+    ) -> crate::runtime::AsyncTask<Result<String, GitHubError>> {
+        crate::github::push_files::push_files(self.inner.clone(), owner, repo, branch, files, commit_message, author_name, author_email)
+    }
+
+    // ========================================================================
+    // Users
+    // ========================================================================
+
+    /// Get the authenticated user
+    pub fn get_me(&self) -> crate::runtime::AsyncTask<Result<octocrab::models::Author, GitHubError>> {
+        crate::github::get_me::get_me(self.inner.clone())
+    }
+
+    /// Search users
+    pub fn search_users(
+        &self,
+        query: impl Into<String>,
+        sort: Option<crate::github::search_users::UserSearchSort>,
+        order: Option<crate::github::search_users::SearchOrder>,
+        page: Option<u32>,
+        per_page: Option<u8>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::Page<octocrab::models::Author>, GitHubError>> {
+        crate::github::search_users::search_users(self.inner.clone(), query, sort, order, page, per_page)
+    }
+
+    // ========================================================================
+    // Security
+    // ========================================================================
+
+    /// List code scanning alerts
+    pub fn list_code_scanning_alerts(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        state: Option<String>,
+        severity: Option<String>,
+    ) -> crate::runtime::AsyncStream<Result<serde_json::Value, GitHubError>> {
+        crate::github::code_scanning_alerts::list_code_scanning_alerts(self.inner.clone(), owner, repo, state, severity)
+    }
+
+    /// Get a code scanning alert
+    pub fn get_code_scanning_alert(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        alert_number: u32,
+    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
+        crate::github::code_scanning_alerts::get_code_scanning_alert(self.inner.clone(), owner, repo, alert_number)
+    }
+
+    /// List secret scanning alerts
+    pub fn list_secret_scanning_alerts(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        state: Option<String>,
+    ) -> crate::runtime::AsyncStream<Result<serde_json::Value, GitHubError>> {
+        crate::github::secret_scanning_alerts::list_secret_scanning_alerts(self.inner.clone(), owner, repo, state)
+    }
+
+    /// Get a secret scanning alert
+    pub fn get_secret_scanning_alert(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        alert_number: u64,
+    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
+        crate::github::secret_scanning_alerts::get_secret_scanning_alert(self.inner.clone(), owner, repo, alert_number)
+    }
+
+    // ========================================================================
+    // Experimental
+    // ========================================================================
+
+    /// Request a Copilot review
+    pub fn request_copilot_review(
+        &self,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        pr_number: u64,
+    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
+        crate::github::request_copilot_review::request_copilot_review(self.inner.clone(), owner, repo, pr_number)
+    }
 }
 
 /// Builder for creating GitHubClient with various authentication methods

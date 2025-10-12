@@ -1,12 +1,13 @@
 //! GitHub Pull Request review creation operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError, util::spawn_task};
+use crate::github::{error::GitHubError, util::spawn_task};
 use crate::runtime::AsyncTask;
-use octocrab::models::pulls::{Review, ReviewAction};
+use octocrab::{models::pulls::{Review, ReviewAction}, Octocrab};
+use std::sync::Arc;
 
 /// Create a PR review (APPROVE, REQUEST_CHANGES, COMMENT).
-pub fn create_pull_request_review(
-    client: GitHubClient,
+pub(crate) fn create_pull_request_review(
+    inner: Arc<Octocrab>,
     owner: impl Into<String>,
     repo: impl Into<String>,
     pr_number: u64,
@@ -15,7 +16,6 @@ pub fn create_pull_request_review(
     commit_id: Option<String>,
     comments: Option<Vec<octocrab::models::pulls::ReviewComment>>,
 ) -> AsyncTask<Result<Review, GitHubError>> {
-    let inner = client.raw().clone();
     let (owner, repo) = (owner.into(), repo.into());
 
     spawn_task(async move {

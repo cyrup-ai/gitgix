@@ -1,20 +1,19 @@
 //! GitHub Issues search operation.
 
-use crate::github::{client::GitHubClient, error::GitHubError};
+use crate::github::error::GitHubError;
 use crate::runtime::{AsyncStream, EmitterBuilder};
-use octocrab::models::issues::Issue;
-use octocrab::Page;
+use octocrab::{models::issues::Issue, Octocrab, Page};
+use std::sync::Arc;
 
 /// GitHub search API for issues and PRs.
-pub fn search_issues(
-    client: GitHubClient,
+pub(crate) fn search_issues(
+    inner: Arc<Octocrab>,
     query: impl Into<String>,
     sort: Option<String>,
     order: Option<String>,
     page: Option<u32>,
     per_page: Option<u8>,
 ) -> AsyncStream<Result<Issue, GitHubError>> {
-    let inner = client.raw().clone();
     let q = query.into();
     let builder = EmitterBuilder::new(Box::new(move || {
         Box::pin(async move {
