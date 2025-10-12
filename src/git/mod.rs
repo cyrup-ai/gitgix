@@ -5,12 +5,16 @@
 pub mod add;
 pub mod branch;
 pub mod checkout;
+pub mod client;
 pub mod clone;
 pub mod commit;
 pub mod fetch;
 pub mod log;
 pub mod merge;
 pub mod open;
+
+// Re-export client
+pub use client::GitClient;
 
 // Re-export operation functions
 pub use add::{add, AddOpts};

@@ -283,7 +283,7 @@ impl GitHubClient {
         repo: impl Into<String>,
         path: impl Into<String>,
         ref_name: Option<String>,
-    ) -> crate::runtime::AsyncTask<Result<String, GitHubError>> {
+    ) -> crate::runtime::AsyncTask<Result<Vec<octocrab::models::repos::Content>, GitHubError>> {
         crate::github::get_file_contents::get_file_contents(self.inner.clone(), owner, repo, path, ref_name)
     }
 
@@ -294,12 +294,12 @@ impl GitHubClient {
         owner: impl Into<String>,
         repo: impl Into<String>,
         path: impl Into<String>,
-        content: impl Into<String>,
         message: impl Into<String>,
-        sha: Option<String>,
+        content: impl Into<String>,
         branch: Option<String>,
-    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
-        crate::github::create_or_update_file::create_or_update_file(self.inner.clone(), owner, repo, path, content, message, sha, branch)
+        sha: Option<String>,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::repos::FileUpdate, GitHubError>> {
+        crate::github::create_or_update_file::create_or_update_file(self.inner.clone(), owner, repo, path, message, content, branch, sha)
     }
 
     /// List branches
@@ -307,8 +307,10 @@ impl GitHubClient {
         &self,
         owner: impl Into<String>,
         repo: impl Into<String>,
-    ) -> crate::runtime::AsyncStream<Result<octocrab::models::repos::Branch, GitHubError>> {
-        crate::github::list_branches::list_branches(self.inner.clone(), owner, repo)
+        page: Option<u32>,
+        per_page: Option<u8>,
+    ) -> crate::runtime::AsyncTask<Result<Vec<octocrab::models::repos::Branch>, GitHubError>> {
+        crate::github::list_branches::list_branches(self.inner.clone(), owner, repo, page, per_page)
     }
 
     /// Create a branch
@@ -332,10 +334,10 @@ impl GitHubClient {
         author: Option<String>,
         since: Option<String>,
         until: Option<String>,
-        per_page: Option<u8>,
         page: Option<u32>,
-    ) -> crate::runtime::AsyncStream<Result<octocrab::models::repos::RepoCommit, GitHubError>> {
-        crate::github::list_commits::list_commits(self.inner.clone(), owner, repo, sha, path, author, since, until, per_page, page)
+        per_page: Option<u8>,
+    ) -> crate::runtime::AsyncTask<Result<Vec<octocrab::models::repos::RepoCommit>, GitHubError>> {
+        crate::github::list_commits::list_commits(self.inner.clone(), owner, repo, sha, path, author, since, until, page, per_page)
     }
 
     /// Get a commit
@@ -344,8 +346,10 @@ impl GitHubClient {
         owner: impl Into<String>,
         repo: impl Into<String>,
         commit_sha: impl Into<String>,
+        page: Option<u32>,
+        per_page: Option<u8>,
     ) -> crate::runtime::AsyncTask<Result<octocrab::models::repos::RepoCommit, GitHubError>> {
-        crate::github::get_commit::get_commit(self.inner.clone(), owner, repo, commit_sha)
+        crate::github::get_commit::get_commit(self.inner.clone(), owner, repo, commit_sha, page, per_page)
     }
 
     /// Search code
@@ -388,12 +392,10 @@ impl GitHubClient {
         owner: impl Into<String>,
         repo: impl Into<String>,
         branch: impl Into<String>,
-        files: Vec<(String, String)>,
+        files: std::collections::HashMap<String, String>,
         commit_message: impl Into<String>,
-        author_name: Option<String>,
-        author_email: Option<String>,
-    ) -> crate::runtime::AsyncTask<Result<String, GitHubError>> {
-        crate::github::push_files::push_files(self.inner.clone(), owner, repo, branch, files, commit_message, author_name, author_email)
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::repos::Commit, GitHubError>> {
+        crate::github::push_files::push_files(self.inner.clone(), owner, repo, branch, files, commit_message)
     }
 
     // ========================================================================
@@ -427,9 +429,11 @@ impl GitHubClient {
         owner: impl Into<String>,
         repo: impl Into<String>,
         state: Option<String>,
+        ref_name: Option<String>,
+        tool_name: Option<String>,
         severity: Option<String>,
-    ) -> crate::runtime::AsyncStream<Result<serde_json::Value, GitHubError>> {
-        crate::github::code_scanning_alerts::list_code_scanning_alerts(self.inner.clone(), owner, repo, state, severity)
+    ) -> crate::runtime::AsyncTask<Result<Vec<serde_json::Value>, GitHubError>> {
+        crate::github::code_scanning_alerts::list_code_scanning_alerts(self.inner.clone(), owner, repo, state, ref_name, tool_name, severity)
     }
 
     /// Get a code scanning alert
@@ -437,7 +441,7 @@ impl GitHubClient {
         &self,
         owner: impl Into<String>,
         repo: impl Into<String>,
-        alert_number: u32,
+        alert_number: u64,
     ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
         crate::github::code_scanning_alerts::get_code_scanning_alert(self.inner.clone(), owner, repo, alert_number)
     }
@@ -448,8 +452,10 @@ impl GitHubClient {
         owner: impl Into<String>,
         repo: impl Into<String>,
         state: Option<String>,
-    ) -> crate::runtime::AsyncStream<Result<serde_json::Value, GitHubError>> {
-        crate::github::secret_scanning_alerts::list_secret_scanning_alerts(self.inner.clone(), owner, repo, state)
+        secret_type: Option<String>,
+        resolution: Option<String>,
+    ) -> crate::runtime::AsyncTask<Result<Vec<octocrab::models::repos::secret_scanning_alert::SecretScanningAlert>, GitHubError>> {
+        crate::github::secret_scanning_alerts::list_secret_scanning_alerts(self.inner.clone(), owner, repo, state, secret_type, resolution)
     }
 
     /// Get a secret scanning alert
@@ -457,8 +463,8 @@ impl GitHubClient {
         &self,
         owner: impl Into<String>,
         repo: impl Into<String>,
-        alert_number: u64,
-    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
+        alert_number: u32,
+    ) -> crate::runtime::AsyncTask<Result<octocrab::models::repos::secret_scanning_alert::SecretScanningAlert, GitHubError>> {
         crate::github::secret_scanning_alerts::get_secret_scanning_alert(self.inner.clone(), owner, repo, alert_number)
     }
 
@@ -472,7 +478,7 @@ impl GitHubClient {
         owner: impl Into<String>,
         repo: impl Into<String>,
         pr_number: u64,
-    ) -> crate::runtime::AsyncTask<Result<serde_json::Value, GitHubError>> {
+    ) -> crate::runtime::AsyncTask<Result<(), GitHubError>> {
         crate::github::request_copilot_review::request_copilot_review(self.inner.clone(), owner, repo, pr_number)
     }
 }
