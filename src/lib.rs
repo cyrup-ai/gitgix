@@ -18,9 +18,6 @@ pub mod runtime;
 // Re-export runtime types
 pub use runtime::{AsyncStream, AsyncTask, EmitterBuilder};
 
-// Re-export Git client
-pub use git::GitClient;
-
 // Re-export Git operations
 pub use git::{
     add, branch, checkout, clone_repo, commit, discover_repo, fetch, init_bare_repo, init_repo,

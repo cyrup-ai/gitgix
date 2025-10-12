@@ -44,50 +44,56 @@ impl GitClient {
 
     /// Open an existing repository at the given path
     pub fn open(path: impl AsRef<Path>) -> AsyncTask<GitResult<Self>> {
-        let path = path.as_ref().to_path_buf();
-        AsyncTask::spawn(move || {
-            let repo_task = crate::git::open::open_repo(path);
-            let repo = futures::executor::block_on(repo_task)?;
-            Ok(Self { repo })
+        let repo_task = crate::git::open::open_repo(path);
+        AsyncTask::spawn_async(async move {
+            match repo_task.await {
+                Ok(repo) => Ok(Self { repo }),
+                Err(e) => Err(e),
+            }
         })
     }
 
     /// Discover a repository by searching upward from the given path
     pub fn discover(path: impl AsRef<Path>) -> AsyncTask<GitResult<Self>> {
-        let path = path.as_ref().to_path_buf();
-        AsyncTask::spawn(move || {
-            let repo_task = crate::git::open::discover_repo(path);
-            let repo = futures::executor::block_on(repo_task)?;
-            Ok(Self { repo })
+        let repo_task = crate::git::open::discover_repo(path);
+        AsyncTask::spawn_async(async move {
+            match repo_task.await {
+                Ok(repo) => Ok(Self { repo }),
+                Err(e) => Err(e),
+            }
         })
     }
 
     /// Initialize a new repository at the given path
     pub fn init(path: impl AsRef<Path>) -> AsyncTask<GitResult<Self>> {
-        let path = path.as_ref().to_path_buf();
-        AsyncTask::spawn(move || {
-            let repo_task = crate::git::open::init_repo(path);
-            let repo = futures::executor::block_on(repo_task)?;
-            Ok(Self { repo })
+        let repo_task = crate::git::open::init_repo(path);
+        AsyncTask::spawn_async(async move {
+            match repo_task.await {
+                Ok(repo) => Ok(Self { repo }),
+                Err(e) => Err(e),
+            }
         })
     }
 
     /// Initialize a bare repository at the given path
     pub fn init_bare(path: impl AsRef<Path>) -> AsyncTask<GitResult<Self>> {
-        let path = path.as_ref().to_path_buf();
-        AsyncTask::spawn(move || {
-            let repo_task = crate::git::open::init_bare_repo(path);
-            let repo = futures::executor::block_on(repo_task)?;
-            Ok(Self { repo })
+        let repo_task = crate::git::open::init_bare_repo(path);
+        AsyncTask::spawn_async(async move {
+            match repo_task.await {
+                Ok(repo) => Ok(Self { repo }),
+                Err(e) => Err(e),
+            }
         })
     }
 
     /// Clone a repository with the given options
     pub fn clone_repo(opts: CloneOpts) -> AsyncTask<GitResult<Self>> {
-        AsyncTask::spawn(move || {
-            let repo_task = crate::git::clone::clone_repo(opts);
-            let repo = futures::executor::block_on(repo_task)?;
-            Ok(Self { repo })
+        let repo_task = crate::git::clone::clone_repo(opts);
+        AsyncTask::spawn_async(async move {
+            match repo_task.await {
+                Ok(repo) => Ok(Self { repo }),
+                Err(e) => Err(e),
+            }
         })
     }
 

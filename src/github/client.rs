@@ -49,12 +49,6 @@ impl GitHubClient {
         Self::builder().personal_token(token).build()
     }
 
-    /// Access underlying Octocrab (for internal use by operation functions)
-    #[inline]
-    pub(crate) fn raw(&self) -> &Arc<Octocrab> {
-        &self.inner
-    }
-
     // ========================================================================
     // Issues
     // ========================================================================
