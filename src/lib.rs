@@ -20,9 +20,12 @@ pub use runtime::{AsyncStream, AsyncTask, EmitterBuilder};
 
 // Re-export Git operations
 pub use git::{
-    add, branch, checkout, clone_repo, commit, discover_repo, fetch, init_bare_repo, init_repo,
-    is_repository, log, merge, open_repo, probe_repository, AddOpts, BranchOpts, CheckoutOpts,
-    CloneOpts, CommitOpts, FetchOpts, LogOpts, MergeOpts, MergeOutcome, RepositoryInfo, Signature,
+    add, branch, checkout, clone_repo, commit, delete_branch, discover_repo, fetch,
+    init_bare_repo, init_repo, is_repository, list_branches, list_worktrees, log, merge,
+    open_repo, probe_repository, rename_branch, worktree_add, worktree_lock, worktree_prune,
+    worktree_remove, worktree_unlock, AddOpts, BranchOpts, CheckoutOpts, CloneOpts, CommitOpts,
+    FetchOpts, LogOpts, MergeOpts, MergeOutcome, RepositoryInfo, Signature, WorktreeAddOpts,
+    WorktreeInfo, WorktreeLockOpts, WorktreeRemoveOpts,
 };
 
 // Re-export GitHub client types
@@ -99,6 +102,24 @@ pub enum GitError {
 
     #[error("Operation aborted by user")]
     Aborted,
+
+    #[error("Worktree already exists at path: {0}")]
+    WorktreeAlreadyExists(PathBuf),
+
+    #[error("Worktree not found: {0}")]
+    WorktreeNotFound(String),
+
+    #[error("Worktree is locked: {0}")]
+    WorktreeLocked(String),
+
+    #[error("Branch '{0}' is already checked out in another worktree")]
+    BranchInUse(String),
+
+    #[error("Cannot modify main worktree")]
+    CannotModifyMainWorktree,
+
+    #[error("Invalid worktree name: {0}")]
+    InvalidWorktreeName(String),
 }
 
 impl From<gix::open::Error> for GitError {
