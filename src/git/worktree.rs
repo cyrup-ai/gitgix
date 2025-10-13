@@ -276,6 +276,28 @@ fn cleanup_failed_worktree(worktree_path: &Path, worktree_git_dir: &Path) {
     let _ = std::fs::remove_dir_all(worktree_git_dir);
 }
 
+/// Find a linked worktree by its checkout path.
+///
+/// Returns None if not found or if the path is the main worktree.
+/// Only searches linked worktrees, not the main worktree.
+fn find_worktree_by_path<'a>(
+    worktrees: &'a [gix::worktree::Proxy<'_>],
+    search_path: &Path,
+) -> Option<&'a gix::worktree::Proxy<'a>> {
+    // Canonicalize search path for accurate comparison
+    let canonical_search = search_path.canonicalize().ok()?;
+
+    // Search through linked worktrees only
+    worktrees.iter().find(|proxy| {
+        if let Ok(base) = proxy.base() {
+            if let Ok(base_canonical) = base.canonicalize() {
+                return base_canonical == canonical_search;
+            }
+        }
+        false
+    })
+}
+
 /// List all worktrees in the repository.
 ///
 /// Returns comprehensive information about all worktrees including the main
@@ -685,11 +707,36 @@ fn worktree_add_impl(repo: gix::Repository, opts: WorktreeAddOpts) -> GitResult<
 /// worktree_lock(repo, opts).await?;
 /// ```
 pub fn worktree_lock(repo: RepoHandle, opts: WorktreeLockOpts) -> AsyncTask<GitResult<()>> {
-    AsyncTask::spawn(move || {
-        // Implementation in Task 04
-        let _ = (repo, opts);
-        unimplemented!("worktree_lock will be implemented in Task 04")
-    })
+    let repo = repo.clone_inner();
+    AsyncTask::spawn(move || worktree_lock_impl(repo, opts))
+}
+
+fn worktree_lock_impl(repo: gix::Repository, opts: WorktreeLockOpts) -> GitResult<()> {
+    // Get all linked worktrees
+    let worktrees = repo.worktrees().map_err(GitError::Io)?;
+
+    // Find the worktree by path
+    let proxy = find_worktree_by_path(&worktrees, &opts.path)
+        .ok_or_else(|| GitError::WorktreeNotFound(opts.path.display().to_string()))?;
+
+    // Check if already locked
+    if proxy.is_locked() {
+        return Err(GitError::WorktreeLocked(
+            proxy.id().to_str().unwrap_or("<unknown>").to_string()
+        ));
+    }
+
+    // Write lock file with optional reason
+    let lock_file = proxy.git_dir().join("locked");
+    let content = opts.reason.unwrap_or_default();
+
+    std::fs::write(&lock_file, content)
+        .map_err(|e| GitError::Io(std::io::Error::new(
+            e.kind(),
+            format!("Failed to create lock file at {}: {}", lock_file.display(), e)
+        )))?;
+
+    Ok(())
 }
 
 /// Unlock a worktree.
@@ -700,11 +747,35 @@ pub fn worktree_lock(repo: RepoHandle, opts: WorktreeLockOpts) -> AsyncTask<GitR
 /// worktree_unlock(repo, PathBuf::from("/path/to/worktree")).await?;
 /// ```
 pub fn worktree_unlock(repo: RepoHandle, path: PathBuf) -> AsyncTask<GitResult<()>> {
-    AsyncTask::spawn(move || {
-        // Implementation in Task 04
-        let _ = (repo, path);
-        unimplemented!("worktree_unlock will be implemented in Task 04")
-    })
+    let repo = repo.clone_inner();
+    AsyncTask::spawn(move || worktree_unlock_impl(repo, path))
+}
+
+fn worktree_unlock_impl(repo: gix::Repository, path: PathBuf) -> GitResult<()> {
+    // Get all linked worktrees
+    let worktrees = repo.worktrees().map_err(GitError::Io)?;
+
+    // Find the worktree by path
+    let proxy = find_worktree_by_path(&worktrees, &path)
+        .ok_or_else(|| GitError::WorktreeNotFound(path.display().to_string()))?;
+
+    // Check if locked
+    if !proxy.is_locked() {
+        return Err(GitError::InvalidInput(
+            format!("Worktree at '{}' is not locked", path.display())
+        ));
+    }
+
+    // Remove lock file
+    let lock_file = proxy.git_dir().join("locked");
+
+    std::fs::remove_file(&lock_file)
+        .map_err(|e| GitError::Io(std::io::Error::new(
+            e.kind(),
+            format!("Failed to remove lock file at {}: {}", lock_file.display(), e)
+        )))?;
+
+    Ok(())
 }
 
 /// Remove a worktree.
@@ -717,11 +788,76 @@ pub fn worktree_unlock(repo: RepoHandle, path: PathBuf) -> AsyncTask<GitResult<(
 /// worktree_remove(repo, opts).await?;
 /// ```
 pub fn worktree_remove(repo: RepoHandle, opts: WorktreeRemoveOpts) -> AsyncTask<GitResult<()>> {
-    AsyncTask::spawn(move || {
-        // Implementation in Task 05
-        let _ = (repo, opts);
-        unimplemented!("worktree_remove will be implemented in Task 05")
-    })
+    let repo = repo.clone_inner();
+    AsyncTask::spawn(move || worktree_remove_impl(repo, opts))
+}
+
+fn worktree_remove_impl(repo: gix::Repository, opts: WorktreeRemoveOpts) -> GitResult<()> {
+    // Step 1: Find worktree by comparing paths
+    let worktrees = repo.worktrees().map_err(GitError::Io)?;
+    
+    let mut target_proxy = None;
+    for proxy in worktrees {
+        if let Ok(base) = proxy.base() {
+            // Canonicalize both paths for comparison
+            let base_canonical = base.canonicalize().unwrap_or(base);
+            let opts_canonical = opts.path.canonicalize().unwrap_or(opts.path.clone());
+            
+            if base_canonical == opts_canonical {
+                target_proxy = Some(proxy);
+                break;
+            }
+        }
+    }
+    
+    let proxy = target_proxy.ok_or_else(|| {
+        GitError::WorktreeNotFound(opts.path.display().to_string())
+    })?;
+    
+    // Step 2: Validate not main worktree
+    // Main worktree has git_dir directly in .git, not in .git/worktrees/<name>
+    let is_main = !proxy.git_dir()
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n == "worktrees")
+        .unwrap_or(false);
+    
+    if is_main {
+        return Err(GitError::CannotModifyMainWorktree);
+    }
+    
+    // Step 3: Check lock status
+    if proxy.is_locked() && !opts.force {
+        return Err(GitError::WorktreeLocked(
+            proxy.id().to_str().unwrap_or("<unknown>").to_string()
+        ));
+    }
+    
+    // Step 4: Get paths before consuming proxy
+    let git_dir = proxy.git_dir().to_path_buf();
+    let worktree_path = proxy.base().map_err(GitError::Io)?;
+    
+    // Step 5: Remove worktree directory (physical files)
+    if worktree_path.exists() {
+        std::fs::remove_dir_all(&worktree_path).map_err(|e| {
+            GitError::Io(std::io::Error::new(
+                e.kind(),
+                format!("Failed to remove worktree directory at {}: {}", 
+                        worktree_path.display(), e)
+            ))
+        })?;
+    }
+    
+    // Step 6: Remove admin directory (.git/worktrees/<name>)
+    std::fs::remove_dir_all(&git_dir).map_err(|e| {
+        GitError::Io(std::io::Error::new(
+            e.kind(),
+            format!("Failed to remove worktree git directory at {}: {}", 
+                    git_dir.display(), e)
+        ))
+    })?;
+    
+    Ok(())
 }
 
 /// Prune stale worktree administrative files.
@@ -735,9 +871,48 @@ pub fn worktree_remove(repo: RepoHandle, opts: WorktreeRemoveOpts) -> AsyncTask<
 /// println!("Pruned {} stale worktrees", pruned.len());
 /// ```
 pub fn worktree_prune(repo: RepoHandle) -> AsyncTask<GitResult<Vec<String>>> {
-    AsyncTask::spawn(move || {
-        // Implementation in Task 05
-        let _ = repo;
-        unimplemented!("worktree_prune will be implemented in Task 05")
-    })
+    let repo = repo.clone_inner();
+    AsyncTask::spawn(move || worktree_prune_impl(repo))
+}
+
+fn worktree_prune_impl(repo: gix::Repository) -> GitResult<Vec<String>> {
+    let mut pruned = Vec::new();
+    
+    // Step 1: Get all linked worktrees
+    let worktrees = repo.worktrees().map_err(GitError::Io)?;
+    
+    // Step 2: Check each worktree for validity
+    for proxy in worktrees {
+        let should_prune = match proxy.base() {
+            Ok(base) => {
+                // Prune if:
+                // - Worktree directory doesn't exist
+                // - .git file is missing or invalid
+                !base.exists() || !base.join(".git").exists()
+            }
+            Err(_) => {
+                // Prune if gitdir file is invalid/missing
+                true
+            }
+        };
+        
+        if should_prune {
+            let git_dir = proxy.git_dir().to_path_buf();
+            let name = proxy.id().to_str().unwrap_or("<unknown>").to_string();
+            
+            // Remove stale worktree admin directory (best effort)
+            match std::fs::remove_dir_all(&git_dir) {
+                Ok(_) => {
+                    pruned.push(name);
+                }
+                Err(e) => {
+                    // Log warning but continue pruning others
+                    eprintln!("Warning: Failed to prune worktree '{}' at {}: {}", 
+                              name, git_dir.display(), e);
+                }
+            }
+        }
+    }
+    
+    Ok(pruned)
 }
